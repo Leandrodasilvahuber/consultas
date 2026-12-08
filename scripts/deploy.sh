@@ -30,6 +30,11 @@ else
   dc up -d --no-build --remove-orphans "${services[@]}"
 fi
 
+# O bootstrap da LocalStack só roda quando ela sobe: num deploy em que ela não é recriada, filas e regras
+# novas nunca chegariam. Ele é idempotente, então reaplica sempre.
+echo "▶ reaplicando filas e regras da LocalStack"
+dc exec -T localstack bash /etc/localstack/init/ready.d/01-bootstrap.sh | tail -1
+
 echo -n "▶ aguardando a API"
 for _ in $(seq 1 150); do
   curl -sf -m 3 "http://localhost:$GATEWAY_PORT/api/venda/products" >/dev/null && break
