@@ -43,7 +43,12 @@ jobs:
     name: Deploy ${{ needs.plan.outputs.env }}
     runs-on: ubuntu-latest
     environment: ${{ needs.plan.outputs.env }}
-    concurrency: deploy-${{ needs.plan.outputs.env }}
+    # um deploy novo substitui o anterior, inclusive o que ainda espera aprovação no environment: sem isso,
+    # um run de prod não aprovado segura o grupo e todos os seguintes ficam presos em "pending".
+    # A aprovação continua obrigatória; o deploy é de verificação num runner efêmero, cancelar não deixa resto.
+    concurrency:
+      group: deploy-${{ needs.plan.outputs.env }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ needs.plan.outputs.sha }}' }
