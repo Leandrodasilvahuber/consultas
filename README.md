@@ -38,23 +38,24 @@ landing/admin ─► nginx gateway (LB + retry em outra réplica) ─► serviç
                                                                     └──► cm-audit-q ──► admin (event store / traces)
 ```
 
-| Serviço       | Responsabilidade                                   | Consome                                            |
-| ------------- | -------------------------------------------------- | -------------------------------------------------- |
-| `cadastro`    | clientes, colaboradores, fornecedores              | —                                                  |
-| `agendamento` | agenda consulta e dispara cobrança                 | PaymentApproved/Declined                           |
-| `consulta`    | sala online (fake) e finalização pelo médico       | AppointmentConfirmed                               |
-| `receita`     | emite receita (validade 180 dias)                  | ConsultationCompleted                              |
-| `venda`       | catálogo + checkout **validado contra a receita**  | PrescriptionIssued (projeção local)                |
-| `estoque`     | saldo, reserva atômica, compensação (saga)         | OrderPlaced, PaymentDeclined                       |
-| `pedido`      | ciclo de vida do pedido (máquina de estados)       | OrderPlaced, Stock*, Payment*, Invoice*, Shipment* |
-| `pagamento`   | gateway fake (valor terminado em ,13 é recusado)   | AppointmentRequested, OrderCreated                 |
-| `nf-worker`   | emissão **assíncrona** de NF fake (worker de fila) | OrderPaid                                          |
-| `entrega`     | separação/despacho/entrega (transportadora fake)   | InvoiceIssued                                      |
-| `admin`       | operações, observabilidade e laboratório de caos   | todos (fila de auditoria)                          |
+| Serviço       | Responsabilidade                                   | Consome                                                                          |
+| ------------- | -------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `cadastro`    | clientes, colaboradores, fornecedores              | —                                                                                |
+| `agendamento` | agenda consulta e dispara cobrança                 | PaymentApproved/Declined                                                         |
+| `consulta`    | sala online (fake) e finalização pelo médico       | AppointmentConfirmed                                                             |
+| `receita`     | emite receita (validade 180 dias)                  | ConsultationCompleted                                                            |
+| `venda`       | catálogo + checkout **validado contra a receita**  | PrescriptionIssued (projeção), StockUnavailable/PaymentDeclined (devolve a cota) |
+| `estoque`     | saldo, reserva atômica, compensação (saga)         | OrderPlaced, PaymentDeclined                                                     |
+| `pedido`      | ciclo de vida do pedido (máquina de estados)       | OrderPlaced, Stock*, Payment*, Invoice*, Shipment*                               |
+| `pagamento`   | gateway fake (valor terminado em ,13 é recusado)   | AppointmentRequested, OrderCreated                                               |
+| `nf-worker`   | emissão **assíncrona** de NF fake (worker de fila) | OrderPaid                                                                        |
+| `entrega`     | separação/despacho/entrega (transportadora fake)   | InvoiceIssued                                                                    |
+| `admin`       | operações, observabilidade e laboratório de caos   | todos (fila de auditoria)                                                        |
 
 Saga da compra: `OrderPlaced → StockReserved → OrderCreated → PaymentApproved → OrderPaid → InvoiceIssued →`
 (expedidor despacha) `ShipmentDispatched → ShipmentDelivered`. Falta de estoque ou pagamento recusado levam o
-pedido a `CANCELLED`, e o estoque é devolvido.
+pedido a `CANCELLED`: o estoque é devolvido e a cota da receita também (a `venda` marca o pedido como liberado numa
+transação com a trava otimista da receita, então um evento repetido não devolve duas vezes).
 
 ## Ambientes (dev e prod) e CI/CD
 

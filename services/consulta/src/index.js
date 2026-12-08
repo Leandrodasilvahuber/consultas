@@ -1,4 +1,15 @@
-import { serve, repo, publish, consume, HttpError, filterBy, notFound } from '@cm/shared';
+import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import {
+  serve,
+  repo,
+  publish,
+  consume,
+  HttpError,
+  filterBy,
+  notFound,
+  ddb,
+  validatePrescribedItems,
+} from '@cm/shared';
 
 const db = repo('cm-consulta');
 const ac = new AbortController();
@@ -13,20 +24,43 @@ serve(
       const c = await db.get(params.id);
       if (!c) throw new HttpError(404, 'not found');
       if (c.status === 'COMPLETED') throw new HttpError(409, 'consulta já finalizada');
-      if (!Array.isArray(body.items) || !body.items.length)
-        throw new HttpError(422, 'items [{sku, maxQty}] obrigatório');
-      await db.patch(c.pk, {
-        status: 'COMPLETED',
-        notes: body.notes || '',
-        completedAt: new Date().toISOString(),
-      });
-      await publish('ConsultationCompleted', {
-        consultationId: c.pk,
-        customerId: c.customerId,
-        doctor: c.doctor,
-        items: body.items,
-        notes: body.notes || '',
-      });
+      const errors = validatePrescribedItems(body.items);
+      if (errors.length) throw new HttpError(422, errors.join('; '));
+      // condição atômica: duas finalizações simultâneas não geram duas receitas
+      try {
+        await ddb.send(
+          new UpdateCommand({
+            TableName: 'cm-consulta',
+            Key: { pk: c.pk },
+            UpdateExpression: 'SET #s = :done, #n = :n, #at = :at',
+            ConditionExpression: '#s = :scheduled',
+            ExpressionAttributeNames: { '#s': 'status', '#n': 'notes', '#at': 'completedAt' },
+            ExpressionAttributeValues: {
+              ':done': 'COMPLETED',
+              ':scheduled': 'SCHEDULED',
+              ':n': body.notes || '',
+              ':at': new Date().toISOString(),
+            },
+          }),
+        );
+      } catch (err) {
+        if (err.name === 'ConditionalCheckFailedException')
+          throw new HttpError(409, 'consulta já finalizada');
+        throw err;
+      }
+      try {
+        await publish('ConsultationCompleted', {
+          consultationId: c.pk,
+          customerId: c.customerId,
+          doctor: c.doctor,
+          items: body.items.map(({ sku, maxQty }) => ({ sku, maxQty })),
+          notes: body.notes || '',
+        });
+      } catch (err) {
+        // sem o evento a receita não sai: volta para SCHEDULED para o médico poder finalizar de novo
+        await db.patch(c.pk, { status: 'SCHEDULED' }).catch(() => {});
+        throw err;
+      }
       return { id: c.pk, status: 'COMPLETED' };
     },
   },

@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { serve, repo, publish, consume, filterBy, notFound } from '@cm/shared';
+import { serve, repo, publish, consume, filterBy, notFound, stableId } from '@cm/shared';
 
 const db = repo('cm-pagamento');
 const ac = new AbortController();
@@ -7,8 +6,9 @@ const ac = new AbortController();
 // Gateway FAKE: valores terminados em ,13 são recusados (para demonstrar o caminho de falha / compensação)
 async function charge(context, referenceId, customerId, amount) {
   const approved = Math.round(amount * 100) % 100 !== 13;
+  // uma cobrança por referência: retry do evento não gera segundo pagamento
   const p = await db.put({
-    pk: randomUUID(),
+    pk: stableId('pay', context, referenceId),
     type: 'Payment',
     context,
     referenceId,

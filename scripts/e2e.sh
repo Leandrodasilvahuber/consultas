@@ -16,7 +16,7 @@ AID2=$(post /agendamento/appointments "{\"customerId\":\"$CID\",\"slot\":\"2026-
 [ "$AID" = "$AID2" ] && echo "idempotência OK (mesma chave -> mesmo agendamento $AID)"
 waitfor "/agendamento/appointments/$AID" .status CONFIRMED && echo "consulta paga e confirmada"
 waitfor "/consulta/consultations/$AID" .status SCHEDULED && echo "sala: $(get "/consulta/consultations/$AID" | field .roomUrl)"
-post "/consulta/consultations/$AID/complete" '{"items":[{"sku":"AMOXI-500","maxQty":2}]}' >/dev/null
+post "/consulta/consultations/$AID/complete" '{"items":[{"sku":"AMOXI-500","maxQty":2},{"sku":"LOSAR-50","maxQty":1000}]}' >/dev/null
 for _ in $(seq 1 30); do RX=$(get "/receita/prescriptions/by-consultation/$AID" 2>/dev/null | field .pk || true); [ -n "$RX" ] && break; sleep 1; done
 echo "receita      $RX"
 sleep 2 # projeção da receita chegando na venda
@@ -32,4 +32,13 @@ waitfor "/pedido/orders/$OID" .status DELIVERED && echo "  -> ENTREGUE"
 echo "  rastreio: $(get "/pedido/orders/$OID" | field .trackingCode)"
 get "/pedido/orders/$OID" | field '.invoice' | sed 's/^/NF fake: /'
 echo "trace da compra: $(get "/pedido/orders/$OID" | field .traceId)  (veja em /admin/ops.html?tab=Transações)"
+
+# saga de compensação: pedido sem estoque é cancelado e a cota da receita volta (600 + 600 > 1000 só passa se voltou)
+big() { post /venda/checkout "{\"customerId\":\"$CID\",\"prescriptionId\":\"$RX\",\"items\":[{\"sku\":\"LOSAR-50\",\"qty\":600}]}" | field .orderId; }
+OID2=$(big)
+waitfor "/pedido/orders/$OID2" .status CANCELLED && echo "pedido sem estoque cancelado: $(get "/pedido/orders/$OID2" | field .cancelReason)"
+OID3=""
+for _ in $(seq 1 20); do OID3=$(big 2>/dev/null || true); [ -n "$OID3" ] && break; sleep 1; done
+[ -n "$OID3" ] || { echo "a cota da receita não voltou depois do cancelamento"; exit 1; }
+echo "cota da receita devolvida (nova compra aceita: $OID3)"
 echo "E2E OK"

@@ -6,17 +6,25 @@ export function repo(table) {
   const self = {
     put: (item) => ddb.send(new PutCommand({ TableName: table, Item: item })).then(() => item),
     get: async (pk) => (await ddb.send(new GetCommand({ TableName: table, Key: { pk } }))).Item,
-    list: async (type) =>
-      (
-        await ddb.send(
+    // Scan devolve no máximo 1 MB por página: segue o LastEvaluatedKey até o fim
+    list: async (type) => {
+      const items = [];
+      let ExclusiveStartKey;
+      do {
+        const page = await ddb.send(
           new ScanCommand({
             TableName: table,
             FilterExpression: '#t = :t',
             ExpressionAttributeNames: { '#t': 'type' },
             ExpressionAttributeValues: { ':t': type },
+            ExclusiveStartKey,
           }),
-        )
-      ).Items,
+        );
+        items.push(...(page.Items || []));
+        ExclusiveStartKey = page.LastEvaluatedKey;
+      } while (ExclusiveStartKey);
+      return items;
+    },
     patch: async (pk, fields) => {
       const keys = Object.keys(fields);
       const res = await ddb.send(

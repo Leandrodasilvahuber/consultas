@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validateAgainstPrescription } from '../src/rules.js';
+import { validateAgainstPrescription, releaseUsage } from '../src/rules.js';
 
 const rx = {
   customerId: 'c1',
@@ -25,4 +25,21 @@ test('rejeita quantidade zero, negativa ou fracionada', () => {
       validateAgainstPrescription(rx, [{ sku: 'AMOXI-500', qty }], 'c1')[0],
       /quantidade inválida/,
     );
+});
+
+test('soma linhas repetidas do mesmo SKU contra o limite da receita', () => {
+  const cart = [
+    { sku: 'AMOXI-500', qty: 1 },
+    { sku: 'AMOXI-500', qty: 1 },
+  ];
+  assert.match(validateAgainstPrescription(rx, cart, 'c1')[0], /limite 2, já usado 1/);
+  assert.deepEqual(validateAgainstPrescription({ ...rx, used: {} }, cart, 'c1'), []);
+});
+
+test('devolver a cota de um pedido cancelado nunca deixa saldo negativo', () => {
+  assert.deepEqual(releaseUsage({ 'AMOXI-500': 2, 'OMEP-20': 1 }, [{ sku: 'AMOXI-500', qty: 2 }]), {
+    'AMOXI-500': 0,
+    'OMEP-20': 1,
+  });
+  assert.deepEqual(releaseUsage({}, [{ sku: 'AMOXI-500', qty: 3 }]), { 'AMOXI-500': 0 });
 });

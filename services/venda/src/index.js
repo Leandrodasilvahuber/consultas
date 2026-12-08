@@ -1,17 +1,70 @@
 import { randomUUID } from 'node:crypto';
-import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { serve, repo, publish, consume, HttpError, CATALOG, ddb } from '@cm/shared';
-import { validateAgainstPrescription } from './rules.js';
+import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { serve, repo, publish, consume, HttpError, CATALOG, ddb, log } from '@cm/shared';
+import { validateAgainstPrescription, releaseUsage } from './rules.js';
 
-const db = repo('cm-venda');
+const TABLE = 'cm-venda';
+const db = repo(TABLE);
 const ac = new AbortController();
+
+/**
+ * Devolve à receita a cota de um pedido cancelado. Uma transação marca o pedido como liberado e grava
+ * o novo saldo com a trava otimista da receita: evento repetido não devolve duas vezes, e uma compra
+ * simultânea na mesma receita faz a devolução tentar de novo com o saldo atual.
+ */
+async function releaseOrder(orderId, reason) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const order = await db.get(`order#${orderId}`);
+    if (!order || order.released) return false;
+    const rx = await db.get(`rx#${order.prescriptionId}`);
+    if (!rx) return false;
+    try {
+      await ddb.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: TABLE,
+                Key: { pk: order.pk },
+                UpdateExpression: 'SET released = :t, releaseReason = :r, releasedAt = :at',
+                ConditionExpression: 'attribute_not_exists(released)',
+                ExpressionAttributeValues: { ':t': true, ':r': reason, ':at': new Date().toISOString() },
+              },
+            },
+            {
+              Update: {
+                TableName: TABLE,
+                Key: { pk: rx.pk },
+                UpdateExpression: 'SET used = :u, version = :next',
+                ConditionExpression: 'attribute_not_exists(version) OR version = :v',
+                ExpressionAttributeValues: {
+                  ':u': releaseUsage(rx.used, order.items),
+                  ':v': rx.version ?? 0,
+                  ':next': (rx.version ?? 0) + 1,
+                },
+              },
+            },
+          ],
+        }),
+      );
+      log.info('rx.released', { orderId, prescriptionId: order.prescriptionId, reason });
+      return true;
+    } catch (err) {
+      if (err.name !== 'TransactionCanceledException') throw err;
+      const [orderReason] = err.CancellationReasons || [];
+      if (orderReason?.Code === 'ConditionalCheckFailed') return false; // já devolvido
+      // receita mudou no meio: relê e tenta de novo
+    }
+  }
+  throw new Error(`não consegui devolver a cota da receita do pedido ${orderId}`);
+}
 
 serve(
   {
     'GET /products': () => CATALOG,
     'POST /checkout': async ({ body }) => {
       const { customerId, prescriptionId, items = [] } = body;
-      if (!customerId || !prescriptionId || !items.length)
+      if (!customerId || !prescriptionId || !Array.isArray(items) || !items.length)
         throw new HttpError(422, 'customerId, prescriptionId e items obrigatórios');
       const rx = await db.get(`rx#${prescriptionId}`);
       const errors = validateAgainstPrescription(rx, items, customerId);
@@ -20,37 +73,67 @@ serve(
       const lines = items.map((i) => {
         const p = CATALOG.find((c) => c.sku === i.sku);
         if (!p) throw new HttpError(422, `sku inexistente ${i.sku}`);
-        return { ...i, name: p.name, unitPrice: p.price };
+        return { sku: i.sku, qty: i.qty, name: p.name, unitPrice: p.price };
       });
       const total = Math.round(lines.reduce((s, l) => s + l.qty * l.unitPrice, 0) * 100) / 100;
       const used = { ...(rx.used || {}) };
       for (const i of items) used[i.sku] = (used[i.sku] || 0) + i.qty;
-      // trava otimista: dois checkouts simultâneos na mesma receita não ultrapassam o limite
+      const orderId = randomUUID();
+      // trava otimista: dois checkouts simultâneos na mesma receita não ultrapassam o limite.
+      // Na mesma transação fica o registro do pedido, que permite devolver a cota se ele for cancelado.
       try {
         await ddb.send(
-          new UpdateCommand({
-            TableName: 'cm-venda',
-            Key: { pk: rx.pk },
-            UpdateExpression: 'SET used = :u, version = :next',
-            ConditionExpression: 'attribute_not_exists(version) OR version = :v',
-            ExpressionAttributeValues: { ':u': used, ':v': rx.version ?? 0, ':next': (rx.version ?? 0) + 1 },
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Update: {
+                  TableName: TABLE,
+                  Key: { pk: rx.pk },
+                  UpdateExpression: 'SET used = :u, version = :next',
+                  ConditionExpression: 'attribute_not_exists(version) OR version = :v',
+                  ExpressionAttributeValues: {
+                    ':u': used,
+                    ':v': rx.version ?? 0,
+                    ':next': (rx.version ?? 0) + 1,
+                  },
+                },
+              },
+              {
+                Put: {
+                  TableName: TABLE,
+                  Item: {
+                    pk: `order#${orderId}`,
+                    type: 'OrderUsage',
+                    orderId,
+                    prescriptionId,
+                    items: lines.map(({ sku, qty }) => ({ sku, qty })),
+                    createdAt: new Date().toISOString(),
+                  },
+                },
+              },
+            ],
           }),
         );
       } catch (err) {
-        if (err.name === 'ConditionalCheckFailedException')
+        if (err.name === 'TransactionCanceledException' || err.name === 'ConditionalCheckFailedException')
           throw new HttpError(409, 'receita alterada por outra compra simultânea, tente novamente');
         throw err;
       }
 
-      const orderId = randomUUID();
-      await publish('OrderPlaced', {
-        orderId,
-        customerId,
-        prescriptionId,
-        lines,
-        total,
-        address: body.address || 'Rua Fake, 123',
-      });
+      try {
+        await publish('OrderPlaced', {
+          orderId,
+          customerId,
+          prescriptionId,
+          lines,
+          total,
+          address: body.address || 'Rua Fake, 123',
+        });
+      } catch (err) {
+        // o pedido não chegou a existir: devolve a cota antes de responder erro
+        await releaseOrder(orderId, 'falha ao publicar o pedido').catch(() => {});
+        throw err;
+      }
       return { $status: 202, body: { orderId, total, status: 'PLACED' } };
     },
   },
@@ -60,8 +143,15 @@ serve(
 consume(
   'cm-venda-q',
   {
-    PrescriptionIssued: (e) =>
-      db.put({ pk: `rx#${e.prescriptionId}`, type: 'PrescriptionView', ...e, used: {} }),
+    PrescriptionIssued: async (e) => {
+      // reentrega do evento não pode zerar o que já foi comprado com a receita
+      const current = await db.get(`rx#${e.prescriptionId}`);
+      if (current) return;
+      await db.put({ pk: `rx#${e.prescriptionId}`, type: 'PrescriptionView', ...e, used: {} });
+    },
+    // saga: pedido cancelado devolve a cota da receita (o estoque já é devolvido pelo serviço de estoque)
+    StockUnavailable: (e) => releaseOrder(e.orderId, `sem estoque de ${e.sku}`),
+    PaymentDeclined: (e) => e.context === 'order' && releaseOrder(e.referenceId, 'pagamento recusado'),
   },
   { signal: ac.signal },
 );

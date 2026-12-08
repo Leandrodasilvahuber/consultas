@@ -20,7 +20,7 @@ export const notFound = (v) => v || Promise.reject(new HttpError(404, 'not found
 
 const MAX_BODY = 1024 * 1024;
 
-function compile(routes) {
+export function compile(routes) {
   return Object.entries(routes).map(([key, handler]) => {
     const [method, pattern] = key.split(' ');
     const names = [];
@@ -29,16 +29,34 @@ function compile(routes) {
   });
 }
 
-function match(compiled, method, url) {
-  const path = url.split('?')[0];
+const decode = (v) => {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    throw new HttpError(400, 'URL malformada');
+  }
+};
+
+export function match(compiled, method, path) {
   for (const r of compiled) {
     if (r.method !== method) continue;
     const found = path.match(r.re);
     if (found)
       return {
         handler: r.handler,
-        params: Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(found[i + 1])])),
+        params: Object.fromEntries(r.names.map((n, i) => [n, decode(found[i + 1])])),
       };
+  }
+}
+
+/** Separa caminho e query sem lançar exceção fora do try (URL inválida derrubava o processo). */
+export function parseUrl(url = '/') {
+  const i = url.indexOf('?');
+  const path = i < 0 ? url : url.slice(0, i);
+  try {
+    return { path, query: Object.fromEntries(new URLSearchParams(i < 0 ? '' : url.slice(i + 1))) };
+  } catch {
+    throw new HttpError(400, 'URL malformada');
   }
 }
 
@@ -83,13 +101,12 @@ export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutd
       });
       return res.end();
     }
-    if (req.url === '/health') return send(ready ? 200 : 503, { service, status: ready ? 'up' : 'draining' });
-    if (req.url === '/metrics') return send(200, { service, ...metrics.snapshot() });
-
-    const query = Object.fromEntries(new URL(req.url, 'http://x').searchParams);
-    const route = match(compiled, req.method, req.url);
-    if (!route) return send(404, { error: 'not found' });
     try {
+      const { path, query } = parseUrl(req.url);
+      if (path === '/health') return send(ready ? 200 : 503, { service, status: ready ? 'up' : 'draining' });
+      if (path === '/metrics') return send(200, { service, ...metrics.snapshot() });
+      const route = match(compiled, req.method, path);
+      if (!route) return send(404, { error: 'not found' });
       await injectFault('http');
       const body = await readJson(req);
       const exec = async () => {
