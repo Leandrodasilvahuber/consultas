@@ -59,15 +59,15 @@ transação com a trava otimista da receita, então um evento repetido não devo
 
 ## Ambientes (dev e prod) e CI/CD
 
-|                                        | **dev**                     | **prod**                                  |
-| -------------------------------------- | --------------------------- | ----------------------------------------- |
-| Branch                                 | `develop`                   | `main`                                    |
-| Arquivo                                | `env/dev.env`               | `env/prod.env`                            |
-| Projeto compose                        | `consulta-medicamentos-dev` | `consulta-medicamentos-prod`              |
-| Réplicas por serviço                   | 1                           | 2 (redundância)                           |
-| Zabbix                                 | desligado                   | ligado (profile `observabilidade`)        |
-| Gateway / Strapi / LocalStack / Zabbix | 8080 / 1337 / 4566 / 8081   | 9080 / 9337 / 5566 / 9081                 |
-| Deploy                                 | automático                  | **exige aprovação** no environment `prod` |
+|                                        | **dev**                     | **prod**                           |
+| -------------------------------------- | --------------------------- | ---------------------------------- |
+| Branch                                 | `develop`                   | `main`                             |
+| Arquivo                                | `env/dev.env`               | `env/prod.env`                     |
+| Projeto compose                        | `consulta-medicamentos-dev` | `consulta-medicamentos-prod`       |
+| Réplicas por serviço                   | 1                           | 2 (redundância)                    |
+| Zabbix                                 | desligado                   | ligado (profile `observabilidade`) |
+| Gateway / Strapi / LocalStack / Zabbix | 8080 / 1337 / 4566 / 8081   | 9080 / 9337 / 5566 / 9081          |
+| Deploy                                 | automático                  | automático, e publica na EC2 demos |
 
 Os dois ambientes podem rodar ao mesmo tempo na mesma máquina, porque o nome do projeto e as portas são diferentes.
 
@@ -78,7 +78,12 @@ bash scripts/stop.sh prod      # para um ambiente
 IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   # usa a imagem publicada
 ```
 
-**Fluxo:** feature → PR para `develop` → merge (deploy em dev) → PR `develop` → `main` → merge → aprovação → deploy em prod.
+**Fluxo:** feature → PR para `develop` → merge (deploy em dev) → PR `develop` → `main` → merge → deploy em prod.
+
+- **Publicação no ar:** com o prod verificado, o job `publicar` do CD roda `deploy/enviar-ssm.sh` e publica na EC2
+  demos (leandrohuber.freeddns.org/consultas). A credencial é temporária, por OIDC: o papel `consultas-github-deploy`
+  (stack de `deploy/github-deploy.yaml`) só pode ser assumido pelo environment `prod` deste repositório, que só aceita
+  o branch `main`. Ele só grava em `releases/` no bucket, manda comando SSM para aquela instância e lê o stack.
 
 - **CI** (`.github/workflows/ci.yml`), em todo PR e push para `develop`/`main`: lint, prettier, testes, `npm audit`,
   `compose config` dos dois ambientes, hadolint, shellcheck e terraform validate. No push, gera a imagem

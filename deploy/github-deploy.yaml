@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Papel que o CD do GitHub (environment prod deste repositório) assume por OIDC para publicar o Consultas
+  na EC2 demos: só grava o pacote no bucket de releases, manda o comando SSM para a instância e lê o stack.
+  Sem chave fixa. Stack: consultas-github-deploy.
+
+Parameters:
+  OidcProviderArn:
+    Type: String
+    Default: arn:aws:iam::375243950020:oidc-provider/token.actions.githubusercontent.com
+  # sub imutável do GitHub (dono@id/repo@id): um repositório recriado com o mesmo nome não herda o acesso
+  GithubSubject:
+    Type: String
+    Default: repo:Leandrodasilvahuber@45015902/consultas@1462233079:environment:prod
+  InstanceId:
+    Type: String
+    Default: i-099954561a4599250
+  Bucket:
+    Type: String
+    Default: medicamentos-deploy-375243950020
+  AppStack:
+    Type: String
+    Default: medicamentos
+
+Resources:
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: consultas-github-deploy
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref OidcProviderArn }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GithubSubject
+      Policies:
+        - PolicyName: deploy-demos
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Pacote
+                Effect: Allow
+                Action: [s3:PutObject, s3:GetObject]
+                Resource: !Sub arn:aws:s3:::${Bucket}/releases/*
+              - Sid: RodarNaInstancia
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}
+                  - !Sub arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Sid: AcompanharComando
+                Effect: Allow
+                Action: [ssm:GetCommandInvocation, ssm:ListCommandInvocations]
+                Resource: '*'
+              - Sid: LerSaidasDoStack
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/${AppStack}/*
+
+Outputs:
+  RoleArn:
+    Value: !GetAtt DeployRole.Arn

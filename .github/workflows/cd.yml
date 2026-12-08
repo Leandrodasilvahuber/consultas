@@ -1,5 +1,5 @@
 name: CD
-# develop -> ambiente dev (automático) · main -> ambiente prod (exige aprovação no environment "prod")
+# develop -> ambiente dev · main -> ambiente prod, verificado e publicado na EC2 demos (tudo automático)
 on:
   workflow_run:
     workflows: [CI]
@@ -43,9 +43,8 @@ jobs:
     name: Deploy ${{ needs.plan.outputs.env }}
     runs-on: ubuntu-latest
     environment: ${{ needs.plan.outputs.env }}
-    # um deploy novo substitui o anterior, inclusive o que ainda espera aprovação no environment: sem isso,
-    # um run de prod não aprovado segura o grupo e todos os seguintes ficam presos em "pending".
-    # A aprovação continua obrigatória; o deploy é de verificação num runner efêmero, cancelar não deixa resto.
+    # um deploy novo substitui o anterior (é verificação num runner efêmero: cancelar não deixa resto).
+    # A publicação na EC2 é outro job, que nunca é cancelado no meio.
     concurrency:
       group: deploy-${{ needs.plan.outputs.env }}
       cancel-in-progress: true
@@ -74,3 +73,35 @@ jobs:
         run: docker buildx imagetools create -t "$REPO_IMAGE:${{ needs.plan.outputs.env }}" "$IMAGE"
       - if: failure()
         run: docker compose --env-file env/${{ needs.plan.outputs.env }}.env logs --tail=200
+
+  # prod verificado: publica na EC2 demos (o site no ar). Credencial temporária por OIDC, só do environment prod.
+  publicar:
+    needs: [plan, deploy]
+    if: needs.plan.outputs.env == 'prod'
+    name: Publica na EC2 demos
+    runs-on: ubuntu-latest
+    environment: prod
+    # nunca cancela no meio: um deploy pela metade deixaria a EC2 com uma versão misturada
+    concurrency:
+      group: publicar-demos
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+          role-duration-seconds: 3600
+      - name: Envia pelo SSM e instala na EC2 (acorda a máquina se estiver desligada)
+        run: bash deploy/enviar-ssm.sh
+      - name: Confere a API pelo endereço público
+        run: |
+          for _ in $(seq 1 30); do
+            curl -fsS -m 10 https://www.leandrohuber.freeddns.org/consultas/api/venda/products >/dev/null && { echo "API no ar"; exit 0; }
+            sleep 10
+          done
+          echo "API pública não respondeu" >&2; exit 1
