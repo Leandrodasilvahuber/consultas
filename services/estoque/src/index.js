@@ -131,8 +131,11 @@ async function resetStock() {
 serve(
   {
     'GET /stock': () => db.list('Stock'),
-    'GET /movements': async () =>
-      (await db.list('Movement')).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
+    // ?ref=<pedido>: o razão de um pedido (todas as movimentações dele); sem ref, as 100 mais recentes
+    'GET /movements': async ({ query }) => {
+      const all = (await db.list('Movement')).sort((a, b) => b.at.localeCompare(a.at));
+      return query?.ref ? all.filter((m) => m.ref === query.ref) : all.slice(0, 100);
+    },
     // estoquista: entrada de mercadoria (fornecedor) ou ajuste de inventário
     // laboratório: volta a base de teste ao estado inicial (limitado no gateway, como o caos)
     'POST /stock/reset': () => resetStock(),

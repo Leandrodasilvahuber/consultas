@@ -35,6 +35,7 @@ const DEADLINE_S = RETRY_BUDGET_S + 65;
 const SAGA_TIMEOUT_S = Number(process.env.SAGA_STEP_TIMEOUT_S || 150);
 const POLL_MS = 2000; // 2s: com N compras em paralelo fica abaixo do rate limit do gateway (50 req/s)
 const SKU = 'AMOXI-500';
+const QTY = 1; // unidades por compra
 
 // ---------------------------------------------------------------- cenários e SLOs
 // SLO: p95 e máximo do trecho checkout -> fim automático da saga (pronto p/ expedição ou compensado).
@@ -194,7 +195,7 @@ async function purchase(i, sc) {
   const t0 = Date.now();
   const o = await post(
     '/venda/checkout',
-    { customerId: c.id, prescriptionId: rx.pk, items: [{ sku: SKU, qty: 1 }], address: sc.address },
+    { customerId: c.id, prescriptionId: rx.pk, items: [{ sku: SKU, qty: QTY }], address: sc.address },
     `${k}o`,
   );
   const result = { i, orderId: o.orderId };
@@ -246,6 +247,18 @@ async function checkOrder(r, sc) {
     errs.push(
       `status ${o.status} (esperado ${allowed.join(' ou ')}${o.cancelReason ? `; ${o.cancelReason}` : ''})`,
     );
+  // estoque, pelo razão do próprio pedido (não pelo saldo total, que outra compra no mesmo produto ou
+  // um reset no meio mudariam): entregue baixa exatamente o comprado, cancelado reservou e devolveu
+  const wantNet = o.status === 'DELIVERED' ? -QTY : 0;
+  const ledger = () => get(`/estoque/movements?ref=${encodeURIComponent(r.orderId)}`);
+  const net = (mv) => mv.filter((m) => m.sku === SKU).reduce((s, m) => s + m.delta, 0);
+  const mv = await until(ledger, (x) => net(x) === wantNet, 60, 'estoque do pedido').catch(() => null);
+  if (mv === null) {
+    const got = await ledger();
+    errs.push(
+      `estoque do pedido ${net(got)} (esperado ${wantNet}): ${got.map((m) => `${m.reason} ${m.delta}`).join(', ')}`,
+    );
+  }
   // o event store de auditoria é uma projeção com consistência eventual: espera os eventos esperados
   // aparecerem (com prazo) em vez de concluir pela primeira leitura
   const expected = o.status === 'DELIVERED' ? FLOW_EVENTS : ['OrderCancelled'];
@@ -300,7 +313,6 @@ async function run(name) {
   // fixture: estoque suficiente para as compras do cenário (o seed tem só 20 unidades)
   if ((await stock()) < n * 2 + 5)
     await post(`/estoque/stock/${SKU}/adjust`, { delta: n * 2 + 50, reason: 'fixture do teste de SLO' });
-  const stockBefore = await stock();
   const dlqBefore = await dlq();
   for (const f of sc.faults) await admin('/chaos/faults', f);
   if (sc.faults.length) await sleep(6000); // as réplicas leem a config de caos a cada 5s
@@ -333,12 +345,6 @@ async function run(name) {
   const dlqNew = (await dlq()) - dlqBefore;
   if (!sc.clearAfterS && dlqNew > 0) violations.push(`${dlqNew} mensagens novas na DLQ`);
   if (sc.clearAfterS) await admin('/queues/cm-nf-q-dlq/purge').catch(() => {});
-  // estoque: sai só o que foi entregue; o que foi compensado voltou
-  const delivered = ok.filter((r) => r.order.status === 'DELIVERED').length;
-  const want = stockBefore - delivered;
-  const back = await until(stock, (v) => v === want, 60, 'estoque conferido').catch(() => null);
-  if (back === null)
-    violations.push(`estoque ${await stock()} (esperado ${want}: ${stockBefore} - ${delivered} entregues)`);
   const outcome = Object.entries(
     ok.reduce((m, r) => ((m[r.order.status] = (m[r.order.status] || 0) + 1), m), {}),
   )
