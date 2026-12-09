@@ -18,6 +18,8 @@ window.api = async function (path, body, key) {
  * contra duplicidade é do backend (chave natural: CPF, cliente + horário, um pedido em andamento por receita).
  */
 window.once = async function (el, fn) {
+  if (el.dataset.busy) return; // envio repetido enquanto o anterior roda: só não mostra a resposta duas vezes
+  el.dataset.busy = '1';
   const buttons = el.tagName === 'FORM' ? [...el.querySelectorAll('button')] : [el];
   buttons.forEach((b) => (b.disabled = true));
   try {
@@ -25,6 +27,7 @@ window.once = async function (el, fn) {
   } catch (err) {
     window.out('Erro: ' + err.message);
   } finally {
+    delete el.dataset.busy;
     buttons.forEach((b) => (b.disabled = false));
   }
 };

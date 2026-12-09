@@ -65,7 +65,7 @@
     $('#svc').innerHTML = SERVICES.map((s) => `<option>${s}</option>`).join('');
 
     const PRESETS = [
-      { t: 'Perda de réplica', h: 'Matar 1 réplica de pedido e pagamento: a outra assume a fila; o gateway refaz a requisição em outra réplica.',
+      { t: 'Perda de réplica', h: 'Mata 1 réplica de pedido e pagamento. Com 2 réplicas, a outra assume a fila e o gateway refaz a requisição nela. Com 1 réplica (a demo pública na AWS, para não ter custo extra), o Docker reinicia o container e os eventos esperam na fila: a compra só atrasa, nada se perde.',
         run: async () => { await api('/admin/chaos/container', { service: 'pedido', action: 'kill', which: 'random', durationSec: 30 }); await api('/admin/chaos/container', { service: 'pagamento', action: 'kill', which: 'random', durationSec: 30 }); } },
       { t: 'Consumidor instável (50% falha)', h: 'Metade dos eventos falha: o SQS reentrega e a idempotência evita efeito duplicado. Tudo termina ENTREGUE, só que mais devagar.',
         run: () => api('/admin/chaos/faults', { target: '*', consumerErrorRate: 0.5 }) },
@@ -73,7 +73,7 @@
         run: () => api('/admin/chaos/faults', { target: 'nf-worker', consumerErrorRate: 1 }) },
       { t: 'Latência de 2s na venda', h: 'O checkout fica lento mas responde; o restante do fluxo, assíncrono, não é afetado.',
         run: () => api('/admin/chaos/faults', { target: 'venda', latencyMs: 2000 }) },
-      { t: 'Réplica morre entre o commit e o publish', h: 'Pedido, pagamento e NF morrem 50% das vezes logo depois de gravar e antes de publicar o evento. O evento está no outbox (mesma transação): quando o lease expira, outra réplica publica. Nada se perde, e o eventId determinístico evita duplicidade.',
+      { t: 'Réplica morre entre o commit e o publish', h: 'Pedido, pagamento e NF morrem 50% das vezes logo depois de gravar e antes de publicar o evento. O evento está no outbox (mesma transação): quando o lease expira, o relay publica, seja outra réplica ou o próprio container depois de reiniciar. Nada se perde, e o eventId determinístico evita duplicidade.',
         run: async () => { for (const target of ['pedido', 'pagamento', 'nf-worker']) await api('/admin/chaos/faults', { target, relayCrashRate: 0.5 }); } },
       { t: 'Queda da AWS', h: 'Sem SQS/DynamoDB/EventBridge por 20s: os SDKs refazem as chamadas, os consumidores voltam sozinhos e nenhum evento se perde.',
         run: () => api('/admin/chaos/aws-outage', { seconds: 20 }) },
@@ -91,7 +91,7 @@
         [o.backlog, 'eventos aguardando nas filas', o.backlog > 20], [o.dlqTotal, 'mensagens na DLQ', o.dlqTotal > 0],
         [ch.awsDown ? 'AWS fora' : ch.faults.length, 'falhas ativas', ch.faults.length > 0],
         [o.outboxPending, 'eventos no outbox', o.outboxPending > 20],
-        [o.outboxOldestS + 's', 'evento mais antigo no outbox', o.outboxOldestS > 30],
+        [typeof o.outboxOldestS === 'number' ? o.outboxOldestS + 's' : o.outboxOldestS, 'evento mais antigo no outbox', o.outboxOldestS > 30],
         [o.stuckOrders, 'pedidos parados além do prazo da saga', o.stuckOrders > 0],
       ].map(([v, l, bad]) => `<div class="kpi"><b style="color:${bad ? 'var(--err)' : 'var(--ok)'}">${v}</b><span>${l}</span></div>`).join('');
       $('#active').innerHTML = table(ch.faults, [
