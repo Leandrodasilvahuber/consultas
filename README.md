@@ -129,7 +129,9 @@ IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   #
 
 ### Disponibilidade e redundância
 
-- **2 réplicas** por serviço (competing consumers na mesma fila SQS), limite de memória por container.
+- **2 réplicas** por serviço no prod local (competing consumers na mesma fila SQS), limite de memória por container.
+  Na EC2 de demos (`env/aws.env`) é **1 réplica**, para economizar: sem a redundância, uma réplica derrubada pelo
+  laboratório para o serviço até voltar, e a saga só espera (filas, outbox e reconciliador retomam sem perda).
 - **Gateway** com `proxy_next_upstream` (inclusive POST, que é seguro por causa da Idempotency-Key) e rate limit.
 - **Reentrega com backoff exponencial e jitter** (1s, 2s, 4s, 8s, depois 10s; metade fixa + metade aleatória, para as
   réplicas não tentarem todas juntas depois de uma queda) e **DLQ** depois de 15 tentativas (`maxReceiveCount=15`,

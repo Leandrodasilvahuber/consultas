@@ -134,3 +134,40 @@ test('reentrega: jitter espalha as tentativas entre metade e o total do backoff 
     assert.ok(d >= 5 && d <= 10);
   }
 });
+
+test('transação que falha devolve a sequência: a reemissão do mesmo resultado sai com o MESMO eventId', async () => {
+  const { transact } = await import('../src/repo.js');
+  const { outboxPut } = await import('../src/outbox.js');
+  const { ddb } = await import('../src/aws.js');
+  const original = ddb.send;
+  ddb.send = async () => {
+    const err = new Error('cobrança já existe');
+    err.name = 'TransactionCanceledException';
+    throw err;
+  };
+  try {
+    await runWithTrace({ origin: 'evt-OrderCreated-1', seq: {} }, async () => {
+      // 1ª entrega: a cobrança foi gravada com este evento
+      const committed = runWithTrace({ origin: 'evt-OrderCreated-1', seq: {} }, () =>
+        outboxPut('PaymentApproved', { referenceId: 'o1' }),
+      ).Put.Item.sk;
+      // reentrega da mesma mensagem: a transação falha (já existe) e o resultado é reemitido
+      const attempt = outboxPut('PaymentApproved', { referenceId: 'o1' });
+      await assert.rejects(transact([], [attempt]));
+      const reemitted = outboxPut('PaymentApproved', { referenceId: 'o1' }).Put.Item.sk;
+      assert.equal(reemitted, committed);
+      assert.equal(currentTrace().seq.PaymentApproved, 1);
+    });
+  } finally {
+    ddb.send = original;
+  }
+});
+
+test('a devolução não mexe na sequência se outro evento do mesmo tipo já foi gerado depois', () =>
+  runWithTrace({ origin: 'o', seq: {} }, async () => {
+    const { outboxPut } = await import('../src/outbox.js');
+    const a = outboxPut('X', {});
+    outboxPut('X', {});
+    a.release();
+    assert.equal(currentTrace().seq.X, 2);
+  }));

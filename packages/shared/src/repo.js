@@ -16,7 +16,14 @@ import { kick } from './outbox.js';
  * `events` são itens de outboxPut(type, detail). Depois do commit, acorda o relay.
  */
 export async function transact(items, events = []) {
-  await ddb.send(new TransactWriteCommand({ TransactItems: [...items, ...events] }));
+  try {
+    await ddb.send(new TransactWriteCommand({ TransactItems: [...items, ...events] }));
+  } catch (err) {
+    // nada foi gravado: os eventos desta transação não existiram (o id deles fica livre para a
+    // reemissão do mesmo resultado, que assim sai com o MESMO eventId e é deduplicada)
+    for (const e of [...events].reverse()) e.release?.();
+    throw err;
+  }
   if (events.length) kick();
 }
 

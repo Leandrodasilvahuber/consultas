@@ -62,8 +62,9 @@ export function envelope(type, detail, ctx = currentTrace(), service = process.e
  * regrava a mesma linha (mesmo eventId) em vez de cancelar a transação de negócio.
  */
 export function outboxPut(type, detail) {
-  const e = envelope(type, detail);
-  return {
+  const ctx = currentTrace();
+  const e = envelope(type, detail, ctx);
+  const put = {
     Put: {
       TableName: OUTBOX_TABLE,
       Item: {
@@ -75,6 +76,17 @@ export function outboxPut(type, detail) {
       },
     },
   };
+  // Se a transação deste evento falhar, ele nunca existiu: devolve o número de sequência. Sem isso, a
+  // reemissão do mesmo resultado no mesmo handler (ex.: "cobrança já existe, reemite o resultado")
+  // ganhava a sequência seguinte, outro eventId, e o consumidor não conseguia deduplicar.
+  const mine = ctx?.seq?.[type];
+  Object.defineProperty(put, 'release', {
+    enumerable: false,
+    value: () => {
+      if (mine && ctx.seq[type] === mine) ctx.seq[type] = mine - 1;
+    },
+  });
+  return put;
 }
 
 /** Evento sem escrita de negócio junto (ex.: StockLow): grava só no outbox. */
