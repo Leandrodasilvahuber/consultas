@@ -138,8 +138,8 @@ outra aba, outro app) chegam com chaves diferentes. A garantia fica no backend, 
   segundo checkout com a mesma receita responde 409 com o id do pedido em andamento, e a trava sai quando o pedido é
   entregue ou cancelado.
 
-No front, `once()` (`apps/landing-*/api.js`) trava o formulário enquanto a ação está em andamento e reaproveita as
-mesmas chaves para os mesmos dados (reenvio após erro de rede).
+Os comandos do expedidor (despachar, confirmar entrega) avançam o envio numa transação condicionada ao status: dois
+cliques ou duas abas gravam uma vez só, e repetir um comando já aplicado devolve o envio como está, sem erro.
 
 ### Disponibilidade e redundância
 

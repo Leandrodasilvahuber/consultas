@@ -69,10 +69,10 @@
     } catch (_e) { /* sem receita salva */ }
     const LABEL = { AWAITING_STOCK: 'Reservando estoque', AWAITING_PAYMENT: 'Aguardando pagamento', PAID: 'Pagamento aprovado',
       INVOICED: 'Nota fiscal emitida', SHIPPED: 'Pedido despachado', DELIVERED: 'Entregue!', CANCELLED: 'Pedido cancelado' };
-    async function comprar(d, key) {
+    async function comprar(d) {
       const o = await api('/venda/checkout', {
         customerId: d.customerId, prescriptionId: d.prescriptionId, items: [{ sku: d.sku, qty: Number(d.qty) }],
-      }, key('checkout'));
+      });
       out(`Pedido recebido — total R$ ${o.total.toFixed(2).replace('.', ',')}`);
       let last;
       await poll(() => api('/pedido/orders/' + o.orderId), (p) => {
@@ -90,7 +90,7 @@
     document.getElementById('f').onsubmit = (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target));
-      once(e.target, d, (key) => comprar(d, key));
+      once(e.target, () => comprar(d));
     };
   </script>
 </body>

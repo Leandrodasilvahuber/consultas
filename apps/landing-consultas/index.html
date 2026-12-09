@@ -52,10 +52,10 @@
     loadCms('consultas');
     document.querySelector('[name=slot]').value = new Date(Date.now() + 864e5).toISOString().slice(0, 16);
     let appt, customer;
-    async function agendar(d, key) {
-      customer = await api('/cadastro/customers', { name: d.name, document: d.document, email: d.email }, key('cadastro'));
+    async function agendar(d) {
+      customer = await api('/cadastro/customers', { name: d.name, document: d.document, email: d.email });
       out('Cadastro realizado');
-      appt = await api('/agendamento/appointments', { customerId: customer.id, customerName: customer.name, slot: d.slot }, key('agendamento'));
+      appt = await api('/agendamento/appointments', { customerId: customer.id, customerName: customer.name, slot: d.slot });
       out('Consulta agendada — aguardando pagamento');
       await poll(() => api('/agendamento/appointments/' + appt.id), (a) => a.status === 'CONFIRMED');
       out('Pagamento aprovado — consulta confirmada');
@@ -63,10 +63,10 @@
       out('Sala da consulta online: ' + c.roomUrl);
       document.getElementById('doctor').hidden = false;
     }
-    async function finalizar(key) {
+    async function finalizar() {
       await api(`/consulta/consultations/${appt.id}/complete`, {
         notes: 'Amoxicilina: 1 cápsula de 8/8h por 7 dias. Omeprazol: 1 cápsula em jejum.', items: [{ sku: 'AMOXI-500', maxQty: 2 }, { sku: 'OMEP-20', maxQty: 1 }],
-      }, key('finalizar'));
+      });
       const rx = await poll(() => api('/receita/prescriptions/by-consultation/' + appt.id), (r) => r.pk);
       out('Receita emitida — válida até ' + new Date(rx.expiresAt).toLocaleDateString('pt-BR'));
       localStorage.setItem('cm-rx', JSON.stringify({ prescriptionId: rx.pk, customerId: customer.id }));
@@ -77,9 +77,9 @@
     document.getElementById('f').onsubmit = (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target));
-      once(e.target, d, (key) => agendar(d, key));
+      once(e.target, () => agendar(d));
     };
-    document.getElementById('complete').onclick = (e) => once(e.currentTarget, { appt: appt.id }, finalizar);
+    document.getElementById('complete').onclick = (e) => once(e.currentTarget, finalizar);
   </script>
 </body>
 </html>
