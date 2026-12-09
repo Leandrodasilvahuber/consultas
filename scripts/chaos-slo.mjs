@@ -157,7 +157,8 @@ async function purchase(i, sc) {
   const k = randomUUID();
   const c = await post(
     '/cadastro/customers',
-    { name: `SLO ${i}`, document: '0', email: `slo${i}@caos.local` },
+    // CPF único por compra: o cadastro é deduplicado pelo CPF
+    { name: `SLO ${i}`, document: `${Date.now()}${i}`, email: `slo${i}@caos.local` },
     `${k}c`,
   );
   const a = await post(

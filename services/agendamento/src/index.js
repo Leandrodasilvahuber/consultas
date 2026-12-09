@@ -1,4 +1,4 @@
-import { serve, repo, consume, HttpError, filterBy, notFound, outboxPut, requestId } from '@cm/shared';
+import { serve, repo, consume, HttpError, filterBy, notFound, outboxPut, stableId } from '@cm/shared';
 
 const db = repo('cm-agendamento');
 const PRICE = 150;
@@ -8,8 +8,12 @@ serve(
   {
     'POST /appointments': async ({ body }) => {
       if (!body.customerId || !body.slot) throw new HttpError(422, 'customerId e slot obrigatórios');
-      // id derivado da Idempotency-Key + agendamento e AppointmentRequested numa transação só
-      const pk = requestId('appt');
+      const at = new Date(body.slot);
+      if (Number.isNaN(at.getTime())) throw new HttpError(422, 'slot inválido');
+      // Chave natural: uma consulta por cliente e horário. Agendar de novo o mesmo horário (duplo clique,
+      // outra aba, retry com outra Idempotency-Key) devolve a mesma consulta, sem cobrar outra vez.
+      // Agendamento e AppointmentRequested numa transação só.
+      const pk = stableId('appt', body.customerId, at.toISOString());
       const appt = await db.create(
         {
           pk,

@@ -127,6 +127,20 @@ IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   #
   verificação: a stack sobe, é testada e o runner é descartado. Para rodar de forma contínua, use o
   `scripts/deploy.sh` com a tag `:dev` ou `:prod` na sua máquina.
 
+### Sem duplicidade por duplo clique, outra aba ou outro app
+
+A `Idempotency-Key` protege o retry da mesma requisição, mas dois envios do mesmo formulário (duplo clique,
+outra aba, outro app) chegam com chaves diferentes. A garantia fica no backend, pela **chave natural** do negócio:
+
+- **cadastro:** um cliente por CPF e um fornecedor por CNPJ (o id é derivado do documento);
+- **agendamento:** uma consulta por cliente e horário (o id é derivado dos dois), então não existe segunda cobrança;
+- **checkout:** um pedido em andamento por receita (`active#<receita>`, gravado na mesma transação do pedido). Um
+  segundo checkout com a mesma receita responde 409 com o id do pedido em andamento, e a trava sai quando o pedido é
+  entregue ou cancelado.
+
+No front, `once()` (`apps/landing-*/api.js`) trava o formulário enquanto a ação está em andamento e reaproveita as
+mesmas chaves para os mesmos dados (reenvio após erro de rede).
+
 ### Disponibilidade e redundância
 
 - **2 réplicas** por serviço no prod local (competing consumers na mesma fila SQS), limite de memória por container.

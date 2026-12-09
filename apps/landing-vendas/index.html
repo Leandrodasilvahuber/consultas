@@ -69,27 +69,28 @@
     } catch (_e) { /* sem receita salva */ }
     const LABEL = { AWAITING_STOCK: 'Reservando estoque', AWAITING_PAYMENT: 'Aguardando pagamento', PAID: 'Pagamento aprovado',
       INVOICED: 'Nota fiscal emitida', SHIPPED: 'Pedido despachado', DELIVERED: 'Entregue!', CANCELLED: 'Pedido cancelado' };
-    document.getElementById('f').onsubmit = async (e) => {
+    async function comprar(d, key) {
+      const o = await api('/venda/checkout', {
+        customerId: d.customerId, prescriptionId: d.prescriptionId, items: [{ sku: d.sku, qty: Number(d.qty) }],
+      }, key('checkout'));
+      out(`Pedido recebido — total R$ ${o.total.toFixed(2).replace('.', ',')}`);
+      let last;
+      await poll(() => api('/pedido/orders/' + o.orderId), (p) => {
+        if (p.status !== last) {
+          last = p.status;
+          let msg = LABEL[p.status] || p.status;
+          if (p.status === 'INVOICED') msg += ` — NF nº ${p.invoice.number}. Aguardando a expedição despachar.`;
+          if (p.status === 'SHIPPED') msg += ' — rastreio ' + p.trackingCode;
+          if (p.status === 'CANCELLED') msg += ' — ' + (p.cancelReason || '');
+          out(msg);
+        }
+        return p.status === 'DELIVERED' || p.status === 'CANCELLED';
+      }, 600);
+    }
+    document.getElementById('f').onsubmit = (e) => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target));
-      try {
-        const o = await api('/venda/checkout', {
-          customerId: d.customerId, prescriptionId: d.prescriptionId, items: [{ sku: d.sku, qty: Number(d.qty) }],
-        });
-        out(`Pedido recebido — total R$ ${o.total.toFixed(2).replace('.', ',')}`);
-        let last;
-        await poll(() => api('/pedido/orders/' + o.orderId), (p) => {
-          if (p.status !== last) {
-            last = p.status;
-            let msg = LABEL[p.status] || p.status;
-            if (p.status === 'INVOICED') msg += ` — NF nº ${p.invoice.number}. Aguardando a expedição despachar.`;
-            if (p.status === 'SHIPPED') msg += ' — rastreio ' + p.trackingCode;
-            if (p.status === 'CANCELLED') msg += ' — ' + (p.cancelReason || '');
-            out(msg);
-          }
-          return p.status === 'DELIVERED' || p.status === 'CANCELLED';
-        }, 600);
-      } catch (err) { out('Erro: ' + err.message); }
+      once(e.target, d, (key) => comprar(d, key));
     };
   </script>
 </body>

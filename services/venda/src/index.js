@@ -1,4 +1,4 @@
-import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { TransactWriteCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
 import {
   serve,
   repo,
@@ -22,6 +22,27 @@ const ac = new AbortController();
  * o novo saldo com a trava otimista da receita: evento repetido não devolve duas vezes, e uma compra
  * simultânea na mesma receita faz a devolução tentar de novo com o saldo atual.
  */
+// Um pedido em andamento por receita (active#<receita>, gravado na mesma transação do pedido). Um segundo
+// checkout com a mesma receita enquanto o primeiro não terminou (duplo clique, outra aba, outro app) é
+// recusado com o id do pedido em andamento. A trava sai quando o pedido termina: entregue ou cancelado.
+const activeKey = (prescriptionId) => `active#${prescriptionId}`;
+async function endOrder(orderId) {
+  const order = await db.get(`order#${orderId}`);
+  if (!order) return;
+  await ddb
+    .send(
+      new DeleteCommand({
+        TableName: TABLE,
+        Key: { pk: activeKey(order.prescriptionId) },
+        ConditionExpression: 'orderId = :o', // só a trava deste pedido (evento atrasado não solta a de outro)
+        ExpressionAttributeValues: { ':o': orderId },
+      }),
+    )
+    .catch((err) => {
+      if (err.name !== 'ConditionalCheckFailedException') throw err;
+    });
+}
+
 async function releaseOrder(orderId, reason) {
   for (let attempt = 0; attempt < 5; attempt++) {
     const order = await db.get(`order#${orderId}`);
@@ -130,13 +151,34 @@ serve(
                 ConditionExpression: 'attribute_not_exists(pk)',
               },
             },
+            {
+              Put: {
+                TableName: TABLE,
+                Item: {
+                  pk: activeKey(prescriptionId),
+                  type: 'ActiveOrder',
+                  orderId,
+                  createdAt: new Date().toISOString(),
+                },
+                ConditionExpression: 'attribute_not_exists(pk) OR orderId = :o',
+                ExpressionAttributeValues: { ':o': orderId },
+              },
+            },
           ],
           [outboxPut('OrderPlaced', { orderId, customerId, prescriptionId, lines, total, address })],
         );
       } catch (err) {
         if (err.name !== 'TransactionCanceledException') throw err;
+        const [, orderReason, activeReason] = (err.CancellationReasons || []).map((r) => r?.Code);
         // mesma requisição em paralelo (mesma chave) já criou o pedido
-        if (err.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed') return placed({ total });
+        if (orderReason === 'ConditionalCheckFailed') return placed({ total });
+        if (activeReason === 'ConditionalCheckFailed') {
+          const active = await db.get(activeKey(prescriptionId));
+          throw new HttpError(
+            409,
+            `já existe um pedido em andamento com esta receita (${active?.orderId ?? 'em processamento'}): aguarde ele terminar`,
+          );
+        }
         throw new HttpError(409, 'receita alterada por outra compra simultânea, tente novamente');
       }
       return placed({ total });
@@ -155,10 +197,22 @@ consume(
       await db.put({ pk: `rx#${e.prescriptionId}`, type: 'PrescriptionView', ...e, used: {} });
     },
     // saga: pedido cancelado devolve a cota da receita (o estoque já é devolvido pelo serviço de estoque)
-    StockUnavailable: (e) => releaseOrder(e.orderId, `sem estoque de ${e.sku}`),
-    PaymentDeclined: (e) => e.context === 'order' && releaseOrder(e.referenceId, 'pagamento recusado'),
-    // prazo da saga estourou (reconciliador do pedido)
-    OrderCancelled: (e) => releaseOrder(e.orderId, `pedido cancelado: ${e.reason}`),
+    StockUnavailable: async (e) => {
+      await releaseOrder(e.orderId, `sem estoque de ${e.sku}`);
+      await endOrder(e.orderId);
+    },
+    PaymentDeclined: async (e) => {
+      if (e.context !== 'order') return;
+      await releaseOrder(e.referenceId, 'pagamento recusado');
+      await endOrder(e.referenceId);
+    },
+    // prazo da saga estourou (reconciliador do pedido) ou NF bloqueada/rejeitada
+    OrderCancelled: async (e) => {
+      await releaseOrder(e.orderId, `pedido cancelado: ${e.reason}`);
+      await endOrder(e.orderId);
+    },
+    // pedido entregue: a receita fica livre para a próxima compra
+    ShipmentDelivered: (e) => endOrder(e.orderId),
   },
   { signal: ac.signal },
 );
