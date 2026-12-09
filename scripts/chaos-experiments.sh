@@ -3,7 +3,7 @@
 # Hipótese: toda compra chega a ENTREGUE, sem perda de evento e sem duplicidade, mesmo com falhas.
 set -uo pipefail
 A=${API:-http://localhost:${GATEWAY_PORT:-8080}/api}/admin
-# shellcheck source=lib/lab-http.sh
+# shellcheck source=scripts/lib/lab-http.sh disable=SC1091
 . "$(dirname "$(readlink -f "$0")")/lib/lab-http.sh"
 post() { lab_post "$A$1" "${2:-}"; echo; }
 # prazo por passo = orçamento de retry do consumidor (~115s de backoff em 15 tentativas) + margem:

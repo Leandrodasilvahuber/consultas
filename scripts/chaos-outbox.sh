@@ -4,13 +4,13 @@
 #   bash scripts/chaos-outbox.sh            (dev, gateway :8080)
 #   GATEWAY_PORT=9080 bash scripts/chaos-outbox.sh   (prod)
 set -uo pipefail
-cd "$(dirname "$(readlink -f "$0")")/.."
+cd "$(dirname "$(readlink -f "$0")")/.." || exit 1
 PORT=${GATEWAY_PORT:-8080}
 API=${API:-http://localhost:$PORT/api}
 A=$API/admin
 RATE=${RATE:-0.5}
 TARGETS=(pedido pagamento nf-worker)
-# shellcheck source=lib/lab-http.sh
+# shellcheck source=scripts/lib/lab-http.sh disable=SC1091
 . scripts/lib/lab-http.sh
 post() { lab_post "$A$1" "${2:-}"; }
 json() { node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const v=JSON.parse(s);console.log($1)})"; }
@@ -61,4 +61,7 @@ for _ in $(seq 1 30); do
 done
 echo "  eventos ainda no outbox: $pend"
 [ "$pend" = 0 ] || fail=1
-[ $fail = 0 ] && echo "  ✅ sem perda e sem duplicidade" || { echo "  ❌ duplicidade ou perda"; exit 1; }
+if [ "$fail" = 0 ]; then echo "  ✅ sem perda e sem duplicidade"; else
+  echo "  ❌ duplicidade ou perda"
+  exit 1
+fi

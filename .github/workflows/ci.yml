@@ -30,7 +30,7 @@ jobs:
         uses: hadolint/hadolint-action@v3.1.0
         with: { dockerfile: Dockerfile }
       - name: shellcheck
-        run: shellcheck scripts/*.sh infra/localstack/init/ready.d/*.sh
+        run: shellcheck scripts/*.sh scripts/lib/*.sh infra/localstack/init/ready.d/*.sh
       - uses: hashicorp/setup-terraform@v3
       - name: terraform fmt/validate
         working-directory: infra/terraform
