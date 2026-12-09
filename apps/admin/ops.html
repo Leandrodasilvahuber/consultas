@@ -159,7 +159,7 @@
     const qp = new URLSearchParams(location.search);
     show(qp.get('tab') || tab);
     if (qp.get('trace')) openTrace(qp.get('trace'));
-    setInterval(refresh, 5000);
+    every(5000, refresh); // pausa com a aba escondida ou sem uso (admin.js)
   </script>
 </body>
 </html>

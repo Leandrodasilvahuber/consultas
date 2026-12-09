@@ -1,4 +1,4 @@
-import { serve, repo, publish, consume, HttpError, filterBy, notFound, stableId } from '@cm/shared';
+import { serve, repo, consume, HttpError, filterBy, notFound, stableId, outboxPut } from '@cm/shared';
 
 const db = repo('cm-receita');
 const ac = new AbortController();
@@ -22,9 +22,10 @@ consume(
   {
     ConsultationCompleted: async (e) => {
       // id derivado da consulta: reprocessar o evento regrava a mesma receita, não cria outra
-      const existing = await db.get(stableId('rx', e.consultationId));
-      const p = await db.put({
-        pk: stableId('rx', e.consultationId),
+      const pk = stableId('rx', e.consultationId);
+      const existing = await db.get(pk);
+      const p = {
+        pk,
         type: 'Prescription',
         consultationId: e.consultationId,
         customerId: e.customerId,
@@ -34,12 +35,17 @@ consume(
         notes: e.notes,
         issuedAt: existing?.issuedAt || new Date().toISOString(),
         expiresAt: existing?.expiresAt || new Date(Date.now() + VALIDITY_DAYS * 864e5).toISOString(),
-      });
-      await publish('PrescriptionIssued', {
-        prescriptionId: p.pk,
-        customerId: p.customerId,
-        items: p.items,
-        expiresAt: p.expiresAt,
+      };
+      // receita + PrescriptionIssued na mesma transação (outbox)
+      await db.put(p, {
+        events: [
+          outboxPut('PrescriptionIssued', {
+            prescriptionId: p.pk,
+            customerId: p.customerId,
+            items: p.items,
+            expiresAt: p.expiresAt,
+          }),
+        ],
       });
     },
   },

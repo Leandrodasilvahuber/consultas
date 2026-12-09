@@ -1,5 +1,4 @@
-import { randomUUID } from 'node:crypto';
-import { serve, repo, publish, consume, HttpError, filterBy, notFound } from '@cm/shared';
+import { serve, repo, consume, HttpError, filterBy, notFound, outboxPut, requestId } from '@cm/shared';
 
 const db = repo('cm-agendamento');
 const PRICE = 150;
@@ -9,22 +8,30 @@ serve(
   {
     'POST /appointments': async ({ body }) => {
       if (!body.customerId || !body.slot) throw new HttpError(422, 'customerId e slot obrigatórios');
-      const appt = await db.put({
-        pk: randomUUID(),
-        type: 'Appointment',
-        customerId: body.customerId,
-        customerName: body.customerName,
-        slot: body.slot,
-        doctor: body.doctor || 'Dra. Fake',
-        price: PRICE,
-        status: 'AWAITING_PAYMENT',
-        createdAt: new Date().toISOString(),
-      });
-      await publish('AppointmentRequested', {
-        appointmentId: appt.pk,
-        customerId: appt.customerId,
-        amount: PRICE,
-      });
+      // id derivado da Idempotency-Key + agendamento e AppointmentRequested numa transação só
+      const pk = requestId('appt');
+      const appt = await db.create(
+        {
+          pk,
+          type: 'Appointment',
+          customerId: body.customerId,
+          customerName: body.customerName,
+          slot: body.slot,
+          doctor: body.doctor || 'Dra. Fake',
+          price: PRICE,
+          status: 'AWAITING_PAYMENT',
+          createdAt: new Date().toISOString(),
+        },
+        {
+          events: [
+            outboxPut('AppointmentRequested', {
+              appointmentId: pk,
+              customerId: body.customerId,
+              amount: PRICE,
+            }),
+          ],
+        },
+      );
       return { id: appt.pk, ...appt };
     },
     'GET /appointments': async ({ query }) => filterBy(await db.list('Appointment'), query),
@@ -38,14 +45,24 @@ consume(
   {
     PaymentApproved: async (e) => {
       if (e.context !== 'appointment') return;
-      const appt = await db.patch(e.referenceId, { status: 'CONFIRMED', paymentId: e.paymentId });
-      await publish('AppointmentConfirmed', {
-        appointmentId: appt.pk,
-        customerId: appt.customerId,
-        customerName: appt.customerName,
-        slot: appt.slot,
-        doctor: appt.doctor,
-      });
+      const appt = await db.get(e.referenceId);
+      if (!appt) throw new Error(`agendamento ${e.referenceId} ainda não existe - retry`);
+      if (appt.status === 'CONFIRMED') return; // evento repetido: o AppointmentConfirmed já saiu
+      await db.patch(
+        appt.pk,
+        { status: 'CONFIRMED', paymentId: e.paymentId },
+        {
+          events: [
+            outboxPut('AppointmentConfirmed', {
+              appointmentId: appt.pk,
+              customerId: appt.customerId,
+              customerName: appt.customerName,
+              slot: appt.slot,
+              doctor: appt.doctor,
+            }),
+          ],
+        },
+      );
     },
     PaymentDeclined: async (e) => {
       if (e.context === 'appointment') await db.patch(e.referenceId, { status: 'PAYMENT_DECLINED' });

@@ -22,7 +22,7 @@
       <div class="card">
         <h2>Verificar estado estável</h2>
         <p class="muted">Executa uma compra completa sintética (cadastro → consulta → receita → pedido → NF → entrega) e mede o tempo.</p>
-        <button id="probe">Rodar sonda E2E</button>
+        <div class="row"><button id="probe">Rodar sonda E2E</button><button class="ghost" id="reset-stock" title="Volta cada produto fake do catálogo para 20 unidades (fica registrado como movimentação). Pedidos em andamento que forem cancelados depois devolvem a reserva por cima.">Resetar estoque (base de teste)</button></div>
         <pre id="probe-log" style="margin-top:10px;min-height:60px"></pre>
       </div>
     </div>
@@ -35,6 +35,7 @@
           <label>Latência extra (ms) <input name="latencyMs" type="number" value="0" min="0" step="100" /></label>
           <label>Taxa de erro HTTP <input name="httpErrorRate" type="number" value="0" min="0" max="1" step="0.1" /></label>
           <label>Taxa de erro no consumidor de eventos <input name="consumerErrorRate" type="number" value="0" min="0" max="1" step="0.1" /></label>
+          <label>Chance de a réplica morrer entre o commit e o publish (outbox) <input name="relayCrashRate" type="number" value="0" min="0" max="1" step="0.1" /></label>
           <div class="row"><button>Aplicar</button><button type="button" class="ghost" id="clear">Limpar todas as falhas</button></div>
         </form>
         <div id="active" style="margin-top:10px"></div>
@@ -45,7 +46,8 @@
           <label>Serviço <select name="service" id="svc"></select></label>
           <label>Ação <select name="action"><option value="kill">matar réplica (kill)</option><option value="pause">congelar (pause)</option><option value="restart">reiniciar</option><option value="stop">parar</option></select></label>
           <label>Quais <select name="which"><option value="random">1 réplica aleatória</option><option value="all">todas as réplicas</option></select></label>
-          <label>Recuperar automaticamente após (s) <input name="durationSec" type="number" value="30" /></label>
+          <label>Recuperar automaticamente após (s, até 120) <input name="durationSec" type="number" value="30" min="1" max="120" /></label>
+          <p class="muted" style="margin:0">Kill: o Docker religa a réplica na hora (como um orquestrador em produção). Pause e stop respeitam o prazo. No máximo 4 containers fora ao mesmo tempo, somando todos os visitantes.</p>
           <button class="danger">Executar</button>
         </form>
         <div class="row" style="margin-top:12px">
@@ -67,10 +69,12 @@
         run: async () => { await api('/admin/chaos/container', { service: 'pedido', action: 'kill', which: 'random', durationSec: 30 }); await api('/admin/chaos/container', { service: 'pagamento', action: 'kill', which: 'random', durationSec: 30 }); } },
       { t: 'Consumidor instável (50% falha)', h: 'Metade dos eventos falha: o SQS reentrega e a idempotência evita efeito duplicado. Tudo termina ENTREGUE, só que mais devagar.',
         run: () => api('/admin/chaos/faults', { target: '*', consumerErrorRate: 0.5 }) },
-      { t: 'Serviço sempre quebrado → DLQ', h: 'A NF falha 100%: após 5 tentativas a mensagem vai para a DLQ. Limpe a falha e faça o redrive em Operações.',
+      { t: 'NF fora do ar → prazo da saga', h: 'A NF falha 100%: após 15 tentativas (backoff com jitter de 1s a 10s, ~2 min) a mensagem vai para a DLQ e o pedido fica PAGO sem NF (aparece em pedidos parados e no Zabbix). Passado o prazo (150s) o reconciliador reenvia o OrderPaid; depois, pede o cancelamento ao serviço de NF, que é o ponto sem volta: só ele decide entre bloquear a emissão (aí a saga cancela, devolve estoque e cota e estorna) ou seguir com a NF. Limpe a falha e o pedido termina entregue ou compensado, nunca no meio.',
         run: () => api('/admin/chaos/faults', { target: 'nf-worker', consumerErrorRate: 1 }) },
       { t: 'Latência de 2s na venda', h: 'O checkout fica lento mas responde; o restante do fluxo, assíncrono, não é afetado.',
         run: () => api('/admin/chaos/faults', { target: 'venda', latencyMs: 2000 }) },
+      { t: 'Réplica morre entre o commit e o publish', h: 'Pedido, pagamento e NF morrem 50% das vezes logo depois de gravar e antes de publicar o evento. O evento está no outbox (mesma transação): quando o lease expira, outra réplica publica. Nada se perde, e o eventId determinístico evita duplicidade.',
+        run: async () => { for (const target of ['pedido', 'pagamento', 'nf-worker']) await api('/admin/chaos/faults', { target, relayCrashRate: 0.5 }); } },
       { t: 'Queda da AWS', h: 'Sem SQS/DynamoDB/EventBridge por 20s: os SDKs refazem as chamadas, os consumidores voltam sozinhos e nenhum evento se perde.',
         run: () => api('/admin/chaos/aws-outage', { seconds: 20 }) },
       { t: 'Pico de NF', h: '200 NFs na fila: o backlog sobe e os workers drenam (rode scripts/autoscale-nf.sh para ver o autoscaling).',
@@ -82,14 +86,20 @@
     async function load() {
       const [o, ch] = await Promise.all([api('/admin/overview'), api('/admin/chaos')]);
       $('#steady').innerHTML = [
+        ...(o.awsDown ? [[`${o.awsBackInS}s`, 'AWS fora do ar (experimento): volta em', true]] : []),
         [`${o.containersUp}/${o.containersTotal}`, 'containers rodando', o.containersUp < o.containersTotal],
         [o.backlog, 'eventos aguardando nas filas', o.backlog > 20], [o.dlqTotal, 'mensagens na DLQ', o.dlqTotal > 0],
-        [ch.faults.length, 'falhas ativas', ch.faults.length > 0],
+        [ch.awsDown ? 'AWS fora' : ch.faults.length, 'falhas ativas', ch.faults.length > 0],
+        [o.outboxPending, 'eventos no outbox', o.outboxPending > 20],
+        [o.outboxOldestS + 's', 'evento mais antigo no outbox', o.outboxOldestS > 30],
+        [o.stuckOrders, 'pedidos parados além do prazo da saga', o.stuckOrders > 0],
       ].map(([v, l, bad]) => `<div class="kpi"><b style="color:${bad ? 'var(--err)' : 'var(--ok)'}">${v}</b><span>${l}</span></div>`).join('');
       $('#active').innerHTML = table(ch.faults, [
         ['Alvo', (f) => esc(f.pk)], ['Latência', (f) => f.latencyMs + ' ms', 'num'],
         ['Erro HTTP', (f) => f.httpErrorRate * 100 + '%', 'num'], ['Erro consumidor', (f) => f.consumerErrorRate * 100 + '%', 'num'],
-      ], 'Nenhuma falha ativa.');
+        ['Morte antes do publish', (f) => (f.relayCrashRate || 0) * 100 + '%', 'num'],
+        ['Expira em', (f) => (f.expiresAt ? Math.max(0, Math.ceil((f.expiresAt * 1000 - Date.now()) / 60000)) + ' min' : '-'), 'num'],
+      ], 'Nenhuma falha ativa. (Toda falha expira sozinha em até 10 min.)');
       $('#journal').innerHTML = table(ch.journal, [
         ['Quando', (j) => fmtDate(j.at)], ['Ação', (j) => `<b>${esc(j.action)}</b>`], ['Detalhes', (j) => `<span class="mono">${esc(JSON.stringify(j.details))}</span>`],
       ], 'Nenhum experimento ainda.');
@@ -98,7 +108,11 @@
     $('#clear').onclick = () => act(() => api('/admin/chaos/faults/clear', {}).then(load), 'Falhas removidas');
     $('#infra').onsubmit = (e) => { e.preventDefault(); act(() => api('/admin/chaos/container', Object.fromEntries(new FormData(e.target))).then((r) => { toast(r.action + ': ' + r.containers.join(', ')); load(); })); };
     $('#outage').onclick = () => act(() => api('/admin/chaos/aws-outage', { seconds: 20 }).then(load), 'LocalStack pausada por 20s');
-    $('#poison').onclick = () => act(() => api('/admin/chaos/poison', { queue: 'cm-pedido-q', count: 3 }).then(load), 'Veneno enviado para cm-pedido-q (DLQ em ~1 min)');
+    $('#poison').onclick = () => act(() => api('/admin/chaos/poison', { queue: 'cm-pedido-q', count: 3 }).then(load), 'Veneno enviado para cm-pedido-q (erro permanente: DLQ na hora, sem gastar tentativas)');
+    $('#reset-stock').onclick = () => {
+      if (!confirm('Voltar o estoque de todos os produtos de teste para 20 unidades?')) return;
+      act(() => api('/estoque/stock/reset', {}).then(load), 'Estoque de teste de volta ao estado inicial');
+    };
     $('#burst').onclick = () => act(() => api('/admin/chaos/burst', { count: 200 }).then(load), '200 NFs sintéticas publicadas');
 
     // sonda E2E executada no navegador (mesmo fluxo do scripts/e2e.sh)

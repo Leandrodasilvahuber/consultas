@@ -11,6 +11,9 @@ x-node: &node
     EVENT_BUS: cm-bus
     PORT: '3000'
     APP_ENV: ${APP_ENV:-dev}
+    # prazo da saga: pedido parado além disso é reenviado e, se não andar, compensado (ver pedido/reconcile.js)
+    SAGA_STEP_TIMEOUT_S: ${SAGA_STEP_TIMEOUT_S:-150}
+    SAGA_MAX_REDRIVES: ${SAGA_MAX_REDRIVES:-1}
   depends_on:
     localstack: { condition: service_healthy }
   networks: [backend]

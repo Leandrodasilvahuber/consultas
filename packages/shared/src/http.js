@@ -3,6 +3,7 @@ import { withIdempotency } from './idempotency.js';
 import { runWithTrace, currentTrace } from './context.js';
 import { injectFault } from './chaos.js';
 import { metrics } from './metrics.js';
+import { startRelay } from './outbox.js';
 import { log } from './logger.js';
 
 export class HttpError extends Error {
@@ -75,7 +76,14 @@ async function readJson(req) {
 }
 
 /** Servidor HTTP mínimo: rotas, /health, /metrics, Idempotency-Key obrigatória em POST, graceful shutdown. */
-export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutdown } = {}) {
+/**
+ * Ganchos opcionais:
+ *  - `before({ method, path })`: antes de tudo, inclusive do registro de idempotência do POST (que grava
+ *    no DynamoDB). Pode lançar HttpError para recusar na hora, ex.: o admin durante a "queda da AWS".
+ *  - a rota recebe `after(fn)`: fn roda depois que a resposta saiu e o registro de idempotência foi
+ *    gravado (ex.: pausar a LocalStack sem prender a própria resposta).
+ */
+export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutdown, before } = {}) {
   const service = process.env.SERVICE;
   const compiled = compile(routes);
   let ready = true;
@@ -107,10 +115,17 @@ export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutd
       if (path === '/metrics') return send(200, { service, ...metrics.snapshot() });
       const route = match(compiled, req.method, path);
       if (!route) return send(404, { error: 'not found' });
+      await before?.({ method: req.method, path });
       await injectFault('http');
       const body = await readJson(req);
+      const afters = [];
       const exec = async () => {
-        const out = await route.handler({ body, params: route.params, query });
+        const out = await route.handler({
+          body,
+          params: route.params,
+          query,
+          after: (fn) => afters.push(fn),
+        });
         // handler pode devolver { $status, body } para escolher o código HTTP
         if (out?.$status) return { status: out.$status, body: out.body };
         return { status: req.method === 'POST' ? 201 : 200, body: out };
@@ -119,10 +134,17 @@ export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutd
       if (req.method === 'POST') {
         const key = req.headers['idempotency-key'];
         if (!key) throw new HttpError(400, 'Idempotency-Key header required');
-        result = await withIdempotency(`http#${service}#${req.url}#${key}`, exec);
+        const idemKey = `http#${service}#${req.url}#${key}`;
+        // retry com a mesma chave gera os mesmos ids (pedido, eventos) que a primeira tentativa
+        Object.assign(currentTrace(), { origin: idemKey, seq: {} });
+        result = await withIdempotency(idemKey, exec);
       } else result = await exec();
       res.setHeader('idempotent-replayed', String(!!result.replayed));
       send(result.status, result.body);
+      for (const fn of afters)
+        Promise.resolve()
+          .then(fn)
+          .catch((err) => log.error('http.after.failed', { err: err.message }));
     } catch (err) {
       metrics.inc('http_errors');
       if (!err.status) log.error('http.error', { err: err.message });
@@ -130,6 +152,7 @@ export function serve(routes, { port = Number(process.env.PORT) || 3000, onShutd
     }
   }
   server.listen(port, () => log.info('http.listening', { port }));
+  startRelay(); // publica o outbox deste serviço
 
   const shutdown = async () => {
     ready = false; // health 503 -> LB tira a réplica

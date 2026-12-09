@@ -1,6 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
-import { serve, repo, publish, consume, HttpError, CATALOG, ddb, log } from '@cm/shared';
+import {
+  serve,
+  repo,
+  publish,
+  consume,
+  HttpError,
+  CATALOG,
+  ddb,
+  log,
+  outboxPut,
+  requireFields,
+} from '@cm/shared';
 
 const TABLE = 'cm-estoque';
 const db = repo(TABLE);
@@ -47,19 +58,74 @@ async function move(sku, delta, reason, ref, movementId = randomUUID()) {
     );
   } catch (err) {
     if (err.name !== 'TransactionCanceledException') throw err;
-    const [mv] = err.CancellationReasons || [];
-    if (mv?.Code !== 'ConditionalCheckFailed') return null; // sem saldo / SKU inexistente
-    // movimentação já aplicada antes (retry): segue como sucesso
+    const [mv, stock] = (err.CancellationReasons || []).map((r) => r?.Code);
+    // mv falhou na condição = movimentação já aplicada antes (retry): segue como sucesso
+    if (mv !== 'ConditionalCheckFailed') {
+      if (stock === 'ConditionalCheckFailed') return null; // sem saldo / SKU inexistente
+      // qualquer outro motivo (TransactionConflict: duas reservas do mesmo SKU ao mesmo tempo) é
+      // transitório e volta para a fila. Tratar como "sem saldo" cancelaria um pedido que tinha estoque.
+      throw err;
+    }
   }
   const stock = await db.get(`sku#${sku}`);
   if (stock.available <= LOW_STOCK) await publish('StockLow', { sku, available: stock.available });
   return stock;
 }
 
-// seed do estoque inicial (fake)
-for (const p of CATALOG) {
-  if (!(await db.get(`sku#${p.sku}`)))
-    await db.put({ pk: `sku#${p.sku}`, type: 'Stock', sku: p.sku, name: p.name, available: 20 });
+/**
+ * Devolve ao estoque o que foi reservado para o pedido. Um id de movimentação só (release#) para
+ * qualquer motivo: pagamento recusado e cancelamento por prazo chegando juntos não devolvem em dobro.
+ * Só devolve linha que foi de fato reservada e não foi compensada dentro da própria reserva.
+ */
+async function releaseReservation(orderId, lines, reason) {
+  for (const l of lines) {
+    const reserved = await db.get(`mv#res#${orderId}#${l.sku}`);
+    const compensated = await db.get(`mv#comp#${orderId}#${l.sku}`);
+    if (reserved && !compensated) await move(l.sku, l.qty, reason, orderId, `release#${orderId}#${l.sku}`);
+  }
+}
+
+// seed do estoque inicial (produtos fake do catálogo)
+const SEED_QTY = 20;
+const seedItem = (p) => ({
+  pk: `sku#${p.sku}`,
+  type: 'Stock',
+  sku: p.sku,
+  name: p.name,
+  available: SEED_QTY,
+});
+for (const p of CATALOG) if (!(await db.get(`sku#${p.sku}`))) await db.put(seedItem(p));
+
+/**
+ * Volta o estoque de teste ao estado inicial (SEED_QTY de cada produto fake), para quem está testando o
+ * laboratório de caos. Cada acerto é uma movimentação registrada (o histórico continua auditável) e
+ * respeita o saldo mínimo: se uma reserva mexer no saldo no meio, relê e tenta de novo.
+ */
+async function resetStock() {
+  const batch = randomUUID();
+  const result = [];
+  for (const p of CATALOG) {
+    for (let attempt = 0; ; attempt++) {
+      const cur = await db.get(`sku#${p.sku}`);
+      if (!cur) {
+        await db.put(seedItem(p));
+        break;
+      }
+      const delta = SEED_QTY - cur.available;
+      if (!delta) break;
+      const moved = await move(
+        p.sku,
+        delta,
+        'reset da base de teste',
+        'laboratorio',
+        `reset#${batch}#${p.sku}#${attempt}`,
+      );
+      if (moved || attempt >= 5) break;
+    }
+    result.push({ sku: p.sku, available: (await db.get(`sku#${p.sku}`)).available });
+  }
+  log.warn('stock.reset', { skus: result.length });
+  return { reset: result.length, items: result };
 }
 
 serve(
@@ -68,6 +134,8 @@ serve(
     'GET /movements': async () =>
       (await db.list('Movement')).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
     // estoquista: entrada de mercadoria (fornecedor) ou ajuste de inventário
+    // laboratório: volta a base de teste ao estado inicial (limitado no gateway, como o caos)
+    'POST /stock/reset': () => resetStock(),
     'POST /stock/:sku/adjust': async ({ params, body }) => {
       const delta = Number(body.delta);
       if (!Number.isInteger(delta) || delta === 0) throw new HttpError(422, 'delta inteiro != 0');
@@ -84,6 +152,9 @@ consume(
   {
     // saga: reserva antes da cobrança; compensa se algum item faltar
     OrderPlaced: async (e) => {
+      requireFields(e, 'orderId', 'lines');
+      // pedido já cancelado pelo prazo da saga (evento chegou atrasado, ex.: redrive da DLQ)
+      if (await db.get(`cancel#${e.orderId}`)) return;
       const done = [];
       for (const l of e.lines) {
         if (await move(l.sku, -l.qty, 'reserva pedido', e.orderId, `res#${e.orderId}#${l.sku}`)) done.push(l);
@@ -94,21 +165,27 @@ consume(
           return publish('StockUnavailable', { orderId: e.orderId, sku: l.sku });
         }
       }
-      await db.put({ pk: `res#${e.orderId}`, type: 'Reservation', orderId: e.orderId, lines: e.lines });
-      await publish('StockReserved', { orderId: e.orderId });
+      // registro da reserva + StockReserved no outbox, na mesma transação
+      await db.put(
+        { pk: `res#${e.orderId}`, type: 'Reservation', orderId: e.orderId, lines: e.lines },
+        { events: [outboxPut('StockReserved', { orderId: e.orderId })] },
+      );
+      // cancelamento chegou enquanto a reserva acontecia: devolve
+      if (await db.get(`cancel#${e.orderId}`))
+        await releaseReservation(e.orderId, e.lines, 'pedido cancelado');
     },
     // pagamento recusado -> devolve a reserva
     PaymentDeclined: async (e) => {
       if (e.context !== 'order') return;
       const res = await db.get(`res#${e.referenceId}`);
-      for (const l of res?.lines || [])
-        await move(
-          l.sku,
-          l.qty,
-          'estorno pagamento recusado',
-          e.referenceId,
-          `refund#${e.referenceId}#${l.sku}`,
-        );
+      await releaseReservation(e.referenceId, res?.lines || [], 'estorno pagamento recusado');
+    },
+    // prazo da saga estourou (reconciliador do pedido): marca e devolve o que estiver reservado
+    OrderCancelled: async (e) => {
+      requireFields(e, 'orderId');
+      await db.put({ pk: `cancel#${e.orderId}`, type: 'Cancellation', orderId: e.orderId, reason: e.reason });
+      const res = await db.get(`res#${e.orderId}`);
+      await releaseReservation(e.orderId, res?.lines || e.lines || [], `pedido cancelado: ${e.reason}`);
     },
   },
   { signal: ac.signal },

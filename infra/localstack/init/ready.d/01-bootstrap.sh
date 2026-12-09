@@ -13,7 +13,20 @@ for t in idempotency audit chaos cadastro agendamento consulta receita venda ped
     --attribute-definitions AttributeName=pk,AttributeType=S --key-schema AttributeName=pk,KeyType=HASH \
     --billing-mode PAY_PER_REQUEST >/dev/null 2>&1 || true
 done
+# Outbox transacional: pk = serviço, sk = eventId (o relay de cada serviço consulta só a sua partição)
+awslocal dynamodb create-table --table-name cm-outbox \
+  --attribute-definitions AttributeName=pk,AttributeType=S AttributeName=sk,AttributeType=S \
+  --key-schema AttributeName=pk,KeyType=HASH AttributeName=sk,KeyType=RANGE \
+  --billing-mode PAY_PER_REQUEST >/dev/null 2>&1 || true
+# Índice do reconciliador da saga: pedidos por status e há quanto tempo estão nele (sem varrer a tabela)
+awslocal dynamodb update-table --table-name cm-pedido \
+  --attribute-definitions AttributeName=status,AttributeType=S AttributeName=updatedAt,AttributeType=S \
+  --global-secondary-index-updates '[{"Create":{"IndexName":"byStatus","KeySchema":[{"AttributeName":"status","KeyType":"HASH"},{"AttributeName":"updatedAt","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]' \
+  >/dev/null 2>&1 || true
 awslocal dynamodb update-time-to-live --table-name cm-idempotency \
+  --time-to-live-specification Enabled=true,AttributeName=expiresAt >/dev/null 2>&1 || true
+# laboratório de caos: falhas expiram (até 10 min), diário guarda 7 dias
+awslocal dynamodb update-time-to-live --table-name cm-chaos \
   --time-to-live-specification Enabled=true,AttributeName=expiresAt >/dev/null 2>&1 || true
 
 # fila do serviço : eventos que ela assina (EventBridge rule -> SQS com DLQ)
@@ -21,22 +34,26 @@ declare -A SUBS=(
   [agendamento]='["PaymentApproved","PaymentDeclined"]'
   [consulta]='["AppointmentConfirmed"]'
   [receita]='["ConsultationCompleted"]'
-  [venda]='["PrescriptionIssued","StockUnavailable","PaymentDeclined"]'
-  [pedido]='["OrderPlaced","StockReserved","StockUnavailable","PaymentApproved","PaymentDeclined","InvoiceIssued","ShipmentDispatched","ShipmentDelivered"]'
-  [estoque]='["OrderPlaced","PaymentDeclined"]'
-  [pagamento]='["AppointmentRequested","OrderCreated"]'
-  [nf]='["OrderPaid"]'
-  [entrega]='["InvoiceIssued"]'
+  [venda]='["PrescriptionIssued","StockUnavailable","PaymentDeclined","OrderCancelled"]'
+  [pedido]='["OrderPlaced","StockReserved","StockUnavailable","PaymentApproved","PaymentDeclined","PaymentRefunded","InvoiceIssued","InvoiceBlocked","InvoiceRejected","ShipmentDispatched","ShipmentDelivered"]'
+  [estoque]='["OrderPlaced","PaymentDeclined","OrderCancelled"]'
+  [pagamento]='["AppointmentRequested","OrderCreated","OrderCancelled"]'
+  [nf]='["OrderPaid","OrderCancellationRequested"]'
+  [entrega]='["InvoiceIssued","OrderCancelled"]'
 )
 
 for svc in "${!SUBS[@]}"; do
   q="cm-$svc-q"
   awslocal sqs create-queue --queue-name "$q-dlq" >/dev/null
   dlq_arn="arn:aws:sqs:$R:$ACC:$q-dlq"
-  awslocal sqs create-queue --queue-name "$q" --attributes "{
+  # 15 tentativas (o consumidor aplica backoff exponencial, ver events.js) antes da DLQ.
+  # create + set: o set também atualiza filas que já existem (deploy em cima de uma stack no ar)
+  attrs="{
     \"VisibilityTimeout\":\"10\",
-    \"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$dlq_arn\\\",\\\"maxReceiveCount\\\":\\\"5\\\"}\"
-  }" >/dev/null
+    \"RedrivePolicy\":\"{\\\"deadLetterTargetArn\\\":\\\"$dlq_arn\\\",\\\"maxReceiveCount\\\":\\\"15\\\"}\"
+  }"
+  awslocal sqs create-queue --queue-name "$q" >/dev/null
+  awslocal sqs set-queue-attributes --queue-url "http://localhost:4566/$ACC/$q" --attributes "$attrs"
   awslocal events put-rule --event-bus-name "$BUS" --name "to-$svc" \
     --event-pattern "{\"detail-type\":${SUBS[$svc]}}" >/dev/null
   awslocal events put-targets --event-bus-name "$BUS" --rule "to-$svc" \

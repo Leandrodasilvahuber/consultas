@@ -15,6 +15,8 @@ function call(method, path, { raw = false } = {}) {
         resolve(buf.length ? JSON.parse(buf.toString()) : null);
       });
     });
+    // sem prazo, uma chamada travada prenderia as ações de container (que rodam uma por vez) para todos
+    req.setTimeout(20000, () => req.destroy(new Error(`docker: sem resposta em 20s (${method} ${path})`)));
     req.on('error', reject);
     req.end();
   });
@@ -67,4 +69,7 @@ export const logs = async (id, tail = 200) =>
     ),
   );
 
-export const action = (id, verb) => call('POST', `/containers/${id}/${verb}`); // kill | restart | pause | unpause | stop | start
+// kill | restart | pause | unpause | stop | start. stop/restart com 2s de cortesia (o padrão é 10s): no
+// laboratório o encerramento abrupto é o ponto, e 10s por container estourava o tempo do gateway.
+export const action = (id, verb) =>
+  call('POST', `/containers/${id}/${verb}${verb === 'stop' || verb === 'restart' ? '?t=2' : ''}`);

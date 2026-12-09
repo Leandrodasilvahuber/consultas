@@ -1,4 +1,4 @@
-export { publish, consume } from './events.js';
+export { publish, consume, PermanentError, requireFields } from './events.js';
 export { serve, HttpError, filterBy, notFound } from './http.js';
 export { repo } from './repo.js';
 export { withIdempotency } from './idempotency.js';
@@ -8,3 +8,5 @@ export { log } from './logger.js';
 export { metrics } from './metrics.js';
 export { sqs, ddb, eventBridge, queueUrl } from './aws.js';
 export { stableId } from './ids.js';
+export { outboxPut, startRelay, OUTBOX_TABLE } from './outbox.js';
+export { transact, requestId, firstConditionFailed } from './repo.js';

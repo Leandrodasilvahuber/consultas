@@ -1,6 +1,16 @@
-import { randomUUID } from 'node:crypto';
 import { TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
-import { serve, repo, publish, consume, HttpError, CATALOG, ddb, log } from '@cm/shared';
+import {
+  serve,
+  repo,
+  consume,
+  HttpError,
+  CATALOG,
+  ddb,
+  log,
+  outboxPut,
+  transact,
+  requestId,
+} from '@cm/shared';
 import { validateAgainstPrescription, releaseUsage } from './rules.js';
 
 const TABLE = 'cm-venda';
@@ -66,6 +76,13 @@ serve(
       const { customerId, prescriptionId, items = [] } = body;
       if (!customerId || !prescriptionId || !Array.isArray(items) || !items.length)
         throw new HttpError(422, 'customerId, prescriptionId e items obrigatórios');
+      // id do pedido derivado da Idempotency-Key: se a réplica morreu depois do commit e o cliente
+      // refez a requisição, o pedido já existe e é devolvido, sem gastar a cota da receita de novo
+      const orderId = requestId('order');
+      const placed = (o) => ({ $status: 202, body: { orderId, total: o.total, status: 'PLACED' } });
+      const existing = await db.get(`order#${orderId}`);
+      if (existing) return placed(existing);
+
       const rx = await db.get(`rx#${prescriptionId}`);
       const errors = validateAgainstPrescription(rx, items, customerId);
       if (errors.length) throw new HttpError(422, errors.join('; '));
@@ -78,63 +95,51 @@ serve(
       const total = Math.round(lines.reduce((s, l) => s + l.qty * l.unitPrice, 0) * 100) / 100;
       const used = { ...(rx.used || {}) };
       for (const i of items) used[i.sku] = (used[i.sku] || 0) + i.qty;
-      const orderId = randomUUID();
-      // trava otimista: dois checkouts simultâneos na mesma receita não ultrapassam o limite.
-      // Na mesma transação fica o registro do pedido, que permite devolver a cota se ele for cancelado.
+      const address = body.address || 'Rua Fake, 123';
+      // Uma transação só: trava otimista da receita (checkouts simultâneos não passam do limite),
+      // registro do pedido (permite devolver a cota se ele for cancelado) e o evento OrderPlaced no
+      // outbox. Ou acontecem os três, ou nenhum: não existe pedido gravado sem evento.
       try {
-        await ddb.send(
-          new TransactWriteCommand({
-            TransactItems: [
-              {
-                Update: {
-                  TableName: TABLE,
-                  Key: { pk: rx.pk },
-                  UpdateExpression: 'SET used = :u, version = :next',
-                  ConditionExpression: 'attribute_not_exists(version) OR version = :v',
-                  ExpressionAttributeValues: {
-                    ':u': used,
-                    ':v': rx.version ?? 0,
-                    ':next': (rx.version ?? 0) + 1,
-                  },
+        await transact(
+          [
+            {
+              Update: {
+                TableName: TABLE,
+                Key: { pk: rx.pk },
+                UpdateExpression: 'SET used = :u, version = :next',
+                ConditionExpression: 'attribute_not_exists(version) OR version = :v',
+                ExpressionAttributeValues: {
+                  ':u': used,
+                  ':v': rx.version ?? 0,
+                  ':next': (rx.version ?? 0) + 1,
                 },
               },
-              {
-                Put: {
-                  TableName: TABLE,
-                  Item: {
-                    pk: `order#${orderId}`,
-                    type: 'OrderUsage',
-                    orderId,
-                    prescriptionId,
-                    items: lines.map(({ sku, qty }) => ({ sku, qty })),
-                    createdAt: new Date().toISOString(),
-                  },
+            },
+            {
+              Put: {
+                TableName: TABLE,
+                Item: {
+                  pk: `order#${orderId}`,
+                  type: 'OrderUsage',
+                  orderId,
+                  prescriptionId,
+                  items: lines.map(({ sku, qty }) => ({ sku, qty })),
+                  total,
+                  createdAt: new Date().toISOString(),
                 },
+                ConditionExpression: 'attribute_not_exists(pk)',
               },
-            ],
-          }),
+            },
+          ],
+          [outboxPut('OrderPlaced', { orderId, customerId, prescriptionId, lines, total, address })],
         );
       } catch (err) {
-        if (err.name === 'TransactionCanceledException' || err.name === 'ConditionalCheckFailedException')
-          throw new HttpError(409, 'receita alterada por outra compra simultânea, tente novamente');
-        throw err;
+        if (err.name !== 'TransactionCanceledException') throw err;
+        // mesma requisição em paralelo (mesma chave) já criou o pedido
+        if (err.CancellationReasons?.[1]?.Code === 'ConditionalCheckFailed') return placed({ total });
+        throw new HttpError(409, 'receita alterada por outra compra simultânea, tente novamente');
       }
-
-      try {
-        await publish('OrderPlaced', {
-          orderId,
-          customerId,
-          prescriptionId,
-          lines,
-          total,
-          address: body.address || 'Rua Fake, 123',
-        });
-      } catch (err) {
-        // o pedido não chegou a existir: devolve a cota antes de responder erro
-        await releaseOrder(orderId, 'falha ao publicar o pedido').catch(() => {});
-        throw err;
-      }
-      return { $status: 202, body: { orderId, total, status: 'PLACED' } };
+      return placed({ total });
     },
   },
   { onShutdown: () => ac.abort() },
@@ -152,6 +157,8 @@ consume(
     // saga: pedido cancelado devolve a cota da receita (o estoque já é devolvido pelo serviço de estoque)
     StockUnavailable: (e) => releaseOrder(e.orderId, `sem estoque de ${e.sku}`),
     PaymentDeclined: (e) => e.context === 'order' && releaseOrder(e.referenceId, 'pagamento recusado'),
+    // prazo da saga estourou (reconciliador do pedido)
+    OrderCancelled: (e) => releaseOrder(e.orderId, `pedido cancelado: ${e.reason}`),
   },
   { signal: ac.signal },
 );

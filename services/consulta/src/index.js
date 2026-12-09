@@ -1,14 +1,14 @@
-import { UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
   serve,
   repo,
-  publish,
   consume,
   HttpError,
   filterBy,
   notFound,
-  ddb,
   validatePrescribedItems,
+  outboxPut,
+  transact,
+  firstConditionFailed,
 } from '@cm/shared';
 
 const db = repo('cm-consulta');
@@ -26,39 +26,40 @@ serve(
       if (c.status === 'COMPLETED') throw new HttpError(409, 'consulta já finalizada');
       const errors = validatePrescribedItems(body.items);
       if (errors.length) throw new HttpError(422, errors.join('; '));
-      // condição atômica: duas finalizações simultâneas não geram duas receitas
+      // condição atômica: duas finalizações simultâneas não geram duas receitas.
+      // O ConsultationCompleted vai para o outbox na mesma transação: sem o evento a receita não
+      // sairia, e antes era preciso desfazer o status se a publicação falhasse.
       try {
-        await ddb.send(
-          new UpdateCommand({
-            TableName: 'cm-consulta',
-            Key: { pk: c.pk },
-            UpdateExpression: 'SET #s = :done, #n = :n, #at = :at',
-            ConditionExpression: '#s = :scheduled',
-            ExpressionAttributeNames: { '#s': 'status', '#n': 'notes', '#at': 'completedAt' },
-            ExpressionAttributeValues: {
-              ':done': 'COMPLETED',
-              ':scheduled': 'SCHEDULED',
-              ':n': body.notes || '',
-              ':at': new Date().toISOString(),
+        await transact(
+          [
+            {
+              Update: {
+                TableName: 'cm-consulta',
+                Key: { pk: c.pk },
+                UpdateExpression: 'SET #s = :done, #n = :n, #at = :at',
+                ConditionExpression: '#s = :scheduled',
+                ExpressionAttributeNames: { '#s': 'status', '#n': 'notes', '#at': 'completedAt' },
+                ExpressionAttributeValues: {
+                  ':done': 'COMPLETED',
+                  ':scheduled': 'SCHEDULED',
+                  ':n': body.notes || '',
+                  ':at': new Date().toISOString(),
+                },
+              },
             },
-          }),
+          ],
+          [
+            outboxPut('ConsultationCompleted', {
+              consultationId: c.pk,
+              customerId: c.customerId,
+              doctor: c.doctor,
+              items: body.items.map(({ sku, maxQty }) => ({ sku, maxQty })),
+              notes: body.notes || '',
+            }),
+          ],
         );
       } catch (err) {
-        if (err.name === 'ConditionalCheckFailedException')
-          throw new HttpError(409, 'consulta já finalizada');
-        throw err;
-      }
-      try {
-        await publish('ConsultationCompleted', {
-          consultationId: c.pk,
-          customerId: c.customerId,
-          doctor: c.doctor,
-          items: body.items.map(({ sku, maxQty }) => ({ sku, maxQty })),
-          notes: body.notes || '',
-        });
-      } catch (err) {
-        // sem o evento a receita não sai: volta para SCHEDULED para o médico poder finalizar de novo
-        await db.patch(c.pk, { status: 'SCHEDULED' }).catch(() => {});
+        if (firstConditionFailed(err)) throw new HttpError(409, 'consulta já finalizada');
         throw err;
       }
       return { id: c.pk, status: 'COMPLETED' };

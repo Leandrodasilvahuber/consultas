@@ -94,8 +94,41 @@ window.act = async function (fn, okMsg) {
     toast('Erro: ' + e.message, true);
   }
 };
+// Atualização periódica das telas: para com a aba escondida ou após IDLE_MIN minutos sem uso.
+// Uma aba esquecida aberta não pode manter a máquina de demos ligada (ela desliga por ociosidade).
+const IDLE_MIN = 15;
+let lastUse = Date.now();
+const pollers = [];
+const active = () => !document.hidden && Date.now() - lastUse < IDLE_MIN * 60000;
+function idleBanner(show) {
+  let b = document.getElementById('idle-banner');
+  if (!show) return b && b.remove();
+  if (b) return;
+  b = document.createElement('div');
+  b.id = 'idle-banner';
+  b.textContent = 'Atualização automática pausada por falta de uso. Mexa na página para retomar.';
+  b.style.cssText =
+    'position:fixed;bottom:12px;left:50%;transform:translateX(-50%);padding:8px 14px;border-radius:8px;background:#222a;color:#fff;font-size:13px;z-index:99;backdrop-filter:blur(6px)';
+  document.body.appendChild(b);
+}
+function wake() {
+  const wasIdle = !active();
+  lastUse = Date.now();
+  if (wasIdle && !document.hidden) {
+    idleBanner(false);
+    pollers.forEach((fn) => fn());
+  }
+}
+['pointerdown', 'pointermove', 'keydown', 'scroll', 'touchstart'].forEach((ev) =>
+  addEventListener(ev, wake, { passive: true }),
+);
+document.addEventListener('visibilitychange', () => !document.hidden && wake());
 window.every = function (ms, fn) {
   fn();
-  return setInterval(fn, ms);
+  pollers.push(fn);
+  return setInterval(() => {
+    if (active()) return fn();
+    if (!document.hidden) idleBanner(true);
+  }, ms);
 };
 window.$ = (s) => document.querySelector(s);

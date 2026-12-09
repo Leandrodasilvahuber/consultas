@@ -11,6 +11,8 @@ npm install            # dev deps (lint/test) + lockfile
 docker compose up -d --build
 bash scripts/e2e.sh    # fluxo ponta a ponta
 bash scripts/chaos-experiments.sh   # laboratório de caos via CLI
+bash scripts/chaos-outbox.sh        # só o experimento do outbox (réplica morre entre o commit e o publish)
+node scripts/chaos-slo.mjs          # caos estatístico: N compras em paralelo por cenário, invariantes + SLO
 ```
 
 **Atalho na área de trabalho (Linux/GNOME):** `bash scripts/install-desktop.sh` cria o ícone "Consultas · Farmácia & Clínica (LocalStack)".
@@ -32,7 +34,10 @@ Também dá para usar `scripts/start.sh` e `scripts/stop.sh` direto.
 
 ```
 landing/admin ─► nginx gateway (LB + retry em outra réplica) ─► serviços HTTP (2 réplicas cada)
-                                                                    │ publish
+                                                                    │ estado + evento na mesma transação
+                                                                    ▼
+                                                     DynamoDB (tabela do serviço + cm-outbox)
+                                                                    │ relay do outbox (lease por evento)
                                                                     ▼
                                       EventBridge (cm-bus) ── regras ──► SQS por serviço (+DLQ) ──► consumidores
                                                                     └──► cm-audit-q ──► admin (event store / traces)
@@ -56,6 +61,33 @@ Saga da compra: `OrderPlaced → StockReserved → OrderCreated → PaymentAppro
 (expedidor despacha) `ShipmentDispatched → ShipmentDelivered`. Falta de estoque ou pagamento recusado levam o
 pedido a `CANCELLED`: o estoque é devolvido e a cota da receita também (a `venda` marca o pedido como liberado numa
 transação com a trava otimista da receita, então um evento repetido não devolve duas vezes).
+
+**NF é o ponto sem volta da saga (pivot).** Antes da NF a saga pode compensar; depois dela, só segue em frente.
+Quem decide se um pedido pago ainda pode ser cancelado é o serviço de NF, numa transação: ou a NF existe e o pedido
+segue, ou a emissão fica bloqueada para sempre e só então a saga compensa. Por isso nunca existe pedido cancelado
+com NF emitida ou já despachado.
+
+- **SEFAZ rejeitou** (fake: endereço com `REJEITA-NF`, como o valor terminado em `,13` no pagamento): o serviço de NF
+  bloqueia a emissão e publica `InvoiceRejected`, e a saga compensa na hora.
+- **Prazo da saga** (`services/pedido/src/reconcile.js`): um evento pode esgotar as tentativas e o pedido ficar parado.
+  O reconciliador consulta os pedidos parados além do prazo (`SAGA_STEP_TIMEOUT_S`, padrão 150s, acima do orçamento de
+  retry) pelo índice `byStatus` (status + updatedAt), sem varrer a tabela, e primeiro **reenvia** o último comando
+  (`OrderCreated` ou `OrderPaid`, até `SAGA_MAX_REDRIVES` vezes). Os consumidores são idempotentes: quem já fez a sua
+  parte só reemite o resultado. Se ainda assim não andar:
+  - **antes do pagamento** (`AWAITING_STOCK` / `AWAITING_PAYMENT`): ainda não existe `OrderPaid`, então nenhuma NF
+    pode sair, e a saga compensa direto;
+  - **pago** (`PAID`): o pedido **não** cancela sozinho. Ele envia `OrderCancellationRequested` ao serviço de NF, que
+    responde `InvoiceBlocked` (sem NF: aí a saga compensa) ou reemite `InvoiceIssued` (NF já emitida: o pedido segue).
+    Enquanto o serviço de NF não responde, o pedido continua `PAID`, aparece no painel e no Zabbix, e o pedido de
+    cancelamento é reenviado a cada prazo.
+- **Compensação** (`CANCELLED` + `OrderCancelled`): o estoque devolve a reserva, a venda devolve a cota da receita e o
+  pagamento **estorna** (`PaymentRefunded`). O estorno é à prova de corrida: o cancelamento só grava a marca se não
+  houver cobrança aprovada, e a cobrança confere a marca na mesma transação. Se a cobrança for aprovada no meio, o
+  evento volta para a fila e o retry estorna. A entrega também confere a marca antes de criar um envio (proteção
+  extra).
+- Todas as ações do reconciliador são condicionadas ao estado lido e à tentativa (`reconcileAttempts`), com eventId
+  derivado de pedido + estado + tentativa: várias réplicas rodando o reconciliador não duplicam nada.
+- `INVOICED` (esperando o expedidor) e `SHIPPED` (transportadora) já passaram do pivot e não entram no prazo.
 
 ## Ambientes (dev e prod) e CI/CD
 
@@ -99,7 +131,20 @@ IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   #
 
 - **2 réplicas** por serviço (competing consumers na mesma fila SQS), limite de memória por container.
 - **Gateway** com `proxy_next_upstream` (inclusive POST, que é seguro por causa da Idempotency-Key) e rate limit.
-- **DLQ** em todas as filas (`maxReceiveCount=5`) e redrive pelo painel.
+- **Reentrega com backoff exponencial e jitter** (1s, 2s, 4s, 8s, depois 10s; metade fixa + metade aleatória, para as
+  réplicas não tentarem todas juntas depois de uma queda) e **DLQ** depois de 15 tentativas (`maxReceiveCount=15`,
+  ~2 min de falha), com redrive pelo painel.
+- **Erro permanente vai direto para a DLQ**: mensagem inválida ou `PermanentError` (evento sem campo obrigatório,
+  valor inválido) não gasta as 15 tentativas. Qualquer outro erro é tratado como transitório.
+- **Outbox transacional** (`packages/shared/src/outbox.js`): nenhum serviço publica direto no EventBridge. O evento
+  é gravado na tabela `cm-outbox` na **mesma `TransactWrite`** que muda o estado (pedido, cobrança, NF, receita...),
+  então não existe "gravou e não publicou" (dual write). Um relay em cada réplica publica o que estiver pendente e
+  apaga; um lease de 10s por evento impede duas réplicas de publicarem juntas e, se a réplica morrer, outra assume.
+  Na AWS real o relay poderia ser DynamoDB Streams + EventBridge Pipes; aqui é polling, que roda na LocalStack community.
+- **eventId determinístico**: deriva da origem (o evento recebido ou a `Idempotency-Key` do POST) + tipo + ordem.
+  Um retry emite o **mesmo** eventId, então a entrega at-least-once do relay é absorvida pelo dedupe do consumidor.
+  Os ids criados por POST (pedido, agendamento, cadastro) também derivam da chave: um retry depois de uma réplica
+  morta encontra o mesmo pedido, em vez de criar outro.
 - **Idempotência** em 2 níveis (`packages/shared/src/idempotency.js`):
   - HTTP: todo POST exige `Idempotency-Key`. Mesma chave devolve a mesma resposta; com a requisição ainda em andamento, devolve 409.
   - Consumidor: dedupe por `eventId` com escrita condicional no DynamoDB (atômico entre réplicas).
@@ -118,7 +163,11 @@ IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   #
 - **Recursos:** memória/CPU por container (Docker API) + heap, event loop p99 e contadores de eventos de cada app.
 - **Inventário AWS:** tabelas DynamoDB (itens/bytes) e regras de roteamento do EventBridge.
 - **Logs:** logs JSON agregados de todos os containers, com filtro por texto, traceId, serviço e nível.
-- **Zabbix:** o admin provisiona sozinho os hosts, os itens HTTP `/health` e os triggers (serviço fora do ar, DLQ > 0).
+- **Zabbix:** o admin provisiona sozinho os hosts, os itens HTTP e os triggers: serviço fora do ar, DLQ > 0,
+  **outbox parado** (evento há mais de 30s sem publicar) e **pedido parado além do prazo da saga**. O provisionamento
+  é idempotente por item, então uma instalação antiga ganha os itens novos.
+- **Saga e outbox no painel:** pedidos parados (`/api/admin/saga/stuck`), eventos pendentes no outbox e a idade do
+  mais antigo.
 
 ### Laboratório de Caos (Backoffice → Lab. de Caos)
 
@@ -127,7 +176,46 @@ Hipótese de estado estável: _toda compra paga chega a ENTREGUE, sem perda de e
 - Falhas na aplicação (por serviço ou globais): latência, taxa de erro HTTP, taxa de erro no consumidor.
 - Infraestrutura: kill, pause, stop ou restart de réplica, com recuperação automática.
 - **Queda da AWS** (LocalStack pausada), **mensagens envenenadas** (devem cair na DLQ) e **rajada de NFs**.
+- **Réplica morre entre o commit e o publish** (`relayCrashRate`): o processo sai logo depois de gravar e antes de
+  publicar. O evento sobrevive no outbox e sai uma vez só; `scripts/chaos-outbox.sh` confere cada evento da compra
+  no event store, uma cobrança e uma NF por pedido, e o outbox voltando a zero.
 - Experimentos guiados, sonda E2E pelo navegador e diário de experimentos.
+- **Resetar estoque (base de teste):** volta cada produto fake do catálogo para 20 unidades, com cada acerto
+  registrado como movimentação (`POST /api/estoque/stock/reset`).
+
+**Público de propósito, sem login, mas sem estourar o orçamento nem derrubar a demo de vez:**
+
+- Todo caos se desfaz sozinho: container volta em até 2 min, AWS fora no máximo 60s, falha injetada expira em até
+  10 min (`CHAOS_FAULT_TTL_S`). Um vigia no admin religa o que o laboratório derrubou e passou do prazo, mesmo que o
+  admin tenha reiniciado no meio (o prazo fica gravado na tabela `cm-chaos`).
+- Alvos de container: só os serviços da aplicação e o gateway. A LocalStack roda sem persistência (reiniciá-la
+  apagaria a base da demo) e só entra pela "queda da AWS", que pausa sem perder nada.
+- Limites para todos os visitantes juntos: no máximo 4 containers fora ao mesmo tempo (`CHAOS_MAX_DOWN`), intervalo
+  mínimo entre rajadas (60s), quedas da AWS e envenenamentos. No gateway, as ações do laboratório e o reset somam no
+  máximo 20 por minuto, no total e não por IP (atrás do CloudFront todo mundo chega com o IP da borda). Acima de
+  qualquer limite o gateway responde 429 (antes, 503); os scripts (`scripts/lib/lab-http.sh`, `chaos-slo.mjs`)
+  esperam e repetem com a mesma Idempotency-Key.
+- As telas do backoffice param de consultar o servidor com a aba escondida ou após 15 min sem uso. Uma aba
+  esquecida aberta não mantém a máquina de demos ligada, porque ela desliga por ociosidade.
+- O relay do outbox desacelera para 5s quando não há nada pendente (o commit já dispara a publicação), o que tira
+  carga constante de ~20 réplicas da máquina.
+- Pedido pago parado esperando a NF reenvia o pedido de cancelamento a cada prazo, sem limite: só a NF pode
+  decidir. O alarme `saga.stuck` do Zabbix é o caminho para uma pessoa olhar.
+
+**Caos estatístico com SLO** (`node scripts/chaos-slo.mjs [cenário] --n 10`): cada cenário dispara N compras em
+paralelo e separa duas verificações.
+
+- **Invariantes (pass/fail):** toda compra termina no estado esperado, cada evento da compra é publicado uma vez, uma
+  cobrança aprovada e uma NF por pedido entregue; nenhuma cobrança aprovada, nenhuma NF e nenhum envio por pedido
+  cancelado; estoque = antes − entregues; nenhuma mensagem legítima na DLQ e o outbox esvazia.
+- **Latência contra SLO:** p50/p95/p99/máx de checkout até pronto para expedição. O prazo máximo de espera vem do
+  orçamento de retry (~115s de backoff + margem), não de um número escolhido no chute.
+
+Cenários: `baseline`, `consumidor-40`, `latencia`, `relay-crash`, `perda-replica`, `nf-rejeitada` (compensa na hora),
+`nf-fora` (NF fora além do orçamento de retry: DLQ + reconciliador, tudo entregue) e `nf-fora-longa` (NF fora além do
+prazo de cancelamento: cada pedido termina entregue **ou** compensado, nunca no meio). O cliente refaz
+requisições com a mesma Idempotency-Key (rede, 429, 5xx), como um cliente real. Sai com código 1 se alguma invariante
+quebrar e 2 se só o SLO estourar.
 
 ### Áreas por perfil (demo sem autenticação)
 
