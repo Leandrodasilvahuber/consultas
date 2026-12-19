@@ -1,0 +1,171 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Papel que o CD do GitHub (só push na branch dev deste repositório) assume por OIDC para a EC2 temporária
+  do CI (job ec2-efemera, stack medicamentos-dev, deploy/efemero.sh). Separado do consultas-github-deploy
+  (prod). Só mexe na stack medicamentos-dev e nos recursos -dev dela; nunca na EC2 demos, nos security
+  groups existentes nem em outro papel. Stack: consultas-github-deploy-dev.
+
+Parameters:
+  OidcProviderArn:
+    Type: String
+    Default: arn:aws:iam::375243950020:oidc-provider/token.actions.githubusercontent.com
+  GithubSubject:
+    Type: String
+    Default: repo:Leandrodasilvahuber@45015902/consultas@1462233079:ref:refs/heads/dev
+  # Mesmo tipo da EC2 demos (o build do Strapi precisa)
+  InstanceType:
+    Type: String
+    Default: t3.medium
+  # SGs que existem na conta (huber, demos, default): o papel nunca os altera
+  SecurityGroupsProtegidos:
+    Type: CommaDelimitedList
+    Default: sg-02a449ec2599d00a3,sg-0a957aa3b646063f2,sg-049af8afd62298715,sg-0f9d4959a548c29e3,sg-0ab37c95120a90763,sg-0b991cc6414179781,sg-017fe9a0ff2d6cbdb,sg-0d7da64776835fe1e,sg-03b6e59f52474d283
+
+Resources:
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: consultas-github-deploy-dev
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Federated: !Ref OidcProviderArn }
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Ref GithubSubject
+      Policies:
+        - PolicyName: ec2-efemera
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Stack
+                Effect: Allow
+                Action: cloudformation:*
+                Resource: !Sub arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/medicamentos-dev/*
+              - Sid: StackLeitura
+                Effect: Allow
+                Action:
+                  - cloudformation:ValidateTemplate
+                  - cloudformation:GetTemplateSummary
+                  - cloudformation:DescribeStacks
+                  - cloudformation:ListStacks
+                Resource: '*'
+              - Sid: Ec2
+                Effect: Allow
+                Action:
+                  - ec2:Describe*
+                  - ec2:RunInstances
+                  - ec2:TerminateInstances
+                  - ec2:StopInstances
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:CreateTags
+                  - ec2:CreateSecurityGroup
+                  - ec2:DeleteSecurityGroup
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupEgress
+                Resource: '*'
+              - Sid: SoOTipoDaDemos
+                Effect: Deny
+                Action: ec2:RunInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringNotEquals:
+                    ec2:InstanceType: !Ref InstanceType
+              # Nunca para, apaga nem altera a EC2 demos ou a huber: só a de tag Name=demos-dev
+              - Sid: SoAEc2Temporaria
+                Effect: Deny
+                Action:
+                  - ec2:TerminateInstances
+                  - ec2:StopInstances
+                  - ec2:ModifyInstanceAttribute
+                  - ec2:RebootInstances
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringNotEquals:
+                    ec2:ResourceTag/Name: demos-dev
+              - Sid: NadaNosSecurityGroupsExistentes
+                Effect: Deny
+                Action:
+                  - ec2:DeleteSecurityGroup
+                  - ec2:AuthorizeSecurityGroupIngress
+                  - ec2:RevokeSecurityGroupIngress
+                  - ec2:AuthorizeSecurityGroupEgress
+                  - ec2:RevokeSecurityGroupEgress
+                  - ec2:CreateTags
+                Resource: !Split
+                  - ','
+                  - !Sub
+                    - 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:security-group/${Lista}'
+                    - Lista:
+                        !Join [
+                          ',arn:aws:ec2:us-east-1:375243950020:security-group/',
+                          !Ref SecurityGroupsProtegidos,
+                        ]
+              # Papel da EC2 temporária: só o SSM gerenciado, sem política inline (o gerar-aws-dev.py tira a "demos")
+              - Sid: PapelDaEc2
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:GetRole
+                  - iam:TagRole
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:DetachRolePolicy
+                  - iam:CreateInstanceProfile
+                  - iam:DeleteInstanceProfile
+                  - iam:GetInstanceProfile
+                  - iam:AddRoleToInstanceProfile
+                  - iam:RemoveRoleFromInstanceProfile
+                Resource:
+                  - !Sub arn:aws:iam::${AWS::AccountId}:role/medicamentos-ec2-ssm-dev
+                  - !Sub arn:aws:iam::${AWS::AccountId}:instance-profile/medicamentos-ec2-ssm-dev
+              - Sid: SoOSsmGerenciado
+                Effect: Allow
+                Action: iam:AttachRolePolicy
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/medicamentos-ec2-ssm-dev
+                Condition:
+                  ArnEquals:
+                    iam:PolicyARN: arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+              - Sid: PassarSoParaEc2
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub arn:aws:iam::${AWS::AccountId}:role/medicamentos-ec2-ssm-dev
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: ec2.amazonaws.com
+              - Sid: BucketDev
+                Effect: Allow
+                Action: s3:*
+                Resource:
+                  - !Sub arn:aws:s3:::medicamentos-deploy-dev-${AWS::AccountId}
+                  - !Sub arn:aws:s3:::medicamentos-deploy-dev-${AWS::AccountId}/*
+              - Sid: ComandoSsmDocumento
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:aws:ssm:${AWS::Region}::document/AWS-RunShellScript
+              - Sid: ComandoSsmSoNaTemporaria
+                Effect: Allow
+                Action: ssm:SendCommand
+                Resource: !Sub arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/*
+                Condition:
+                  StringEquals:
+                    ssm:resourceTag/Name: demos-dev
+              - Sid: SsmLeitura
+                Effect: Allow
+                Action:
+                  - ssm:GetCommandInvocation
+                  - ssm:ListCommandInvocations
+                  - ssm:DescribeInstanceInformation
+                Resource: '*'
+
+Outputs:
+  RoleArn:
+    Description: Vai na variável AWS_DEV_ROLE_ARN do repositório
+    Value: !GetAtt DeployRole.Arn

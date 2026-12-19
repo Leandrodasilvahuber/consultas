@@ -3,7 +3,8 @@
 # baixar por URL pré-assinada e rodar deploy/instalar.sh pelo SSM Run Command. Uso: deploy/enviar-ssm.sh [pasta]
 set -euo pipefail
 REGION=us-east-1
-STACK=medicamentos
+# STACK por variável: a EC2 temporária do CI (deploy/efemero.sh) usa a stack medicamentos-dev
+STACK=${STACK:-medicamentos}
 SRC=${1:-.}
 [ -f "$SRC/deploy/instalar.sh" ] || { echo "faltou deploy/instalar.sh em $SRC" >&2; exit 1; }
 out() { aws cloudformation describe-stacks --region "$REGION" --stack-name "$STACK" \
