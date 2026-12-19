@@ -1,9 +1,10 @@
 name: CI
+# PR para dev/prod roda aqui; no push quem chama é o CD (workflow_call), para o deploy
+# rodar no contexto da branch do push (o token OIDC traz refs/heads/prod)
 on:
   pull_request:
-    branches: [develop, main]
-  push:
-    branches: [develop, main]
+    branches: [dev, prod]
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -39,7 +40,7 @@ jobs:
   image:
     name: Imagem (GHCR)
     needs: static
-    if: github.event_name == 'push'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read

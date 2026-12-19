@@ -1,10 +1,8 @@
 name: CD
-# develop -> ambiente dev · main -> ambiente prod, verificado e publicado na EC2 demos (tudo automático)
+# push na dev -> CI + ambiente dev · push na prod -> CI + ambiente prod, verificado e publicado na EC2 demos
 on:
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [develop, main]
+  push:
+    branches: [dev, prod]
   workflow_dispatch:
     inputs:
       environment:
@@ -18,8 +16,11 @@ permissions:
   packages: write
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
   plan:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    needs: ci
     runs-on: ubuntu-latest
     outputs:
       env: ${{ steps.p.outputs.env }}
@@ -28,15 +29,10 @@ jobs:
       - id: p
         env:
           INPUT_ENV: ${{ inputs.environment }}
-          BRANCH: ${{ github.event.workflow_run.head_branch }}
-          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            echo "env=$INPUT_ENV" >> "$GITHUB_OUTPUT"; echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-          else
-            [ "$BRANCH" = "main" ] && e=prod || e=dev
-            echo "env=$e" >> "$GITHUB_OUTPUT"; echo "sha=$RUN_SHA" >> "$GITHUB_OUTPUT"
-          fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then e=$INPUT_ENV
+          else [ "$GITHUB_REF_NAME" = "prod" ] && e=prod || e=dev; fi
+          echo "env=$e" >> "$GITHUB_OUTPUT"; echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: plan
@@ -74,13 +70,13 @@ jobs:
       - if: failure()
         run: docker compose --env-file env/${{ needs.plan.outputs.env }}.env logs --tail=200
 
-  # prod verificado: publica na EC2 demos (o site no ar). Credencial temporária por OIDC, só do environment prod.
+  # prod verificado: publica na EC2 demos (o site no ar). Credencial temporária por OIDC: o papel só aceita
+  # o token de push na branch prod (sem environment aqui, senão o sub do token muda e a AWS recusa).
   publicar:
     needs: [plan, deploy]
     if: needs.plan.outputs.env == 'prod'
     name: Publica na EC2 demos
     runs-on: ubuntu-latest
-    environment: prod
     # nunca cancela no meio: um deploy pela metade deixaria a EC2 com uma versão misturada
     concurrency:
       group: publicar-demos

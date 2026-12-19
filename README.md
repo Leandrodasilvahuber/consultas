@@ -93,7 +93,7 @@ com NF emitida ou já despachado.
 
 |                                        | **dev**                     | **prod**                           |
 | -------------------------------------- | --------------------------- | ---------------------------------- |
-| Branch                                 | `develop`                   | `main`                             |
+| Branch                                 | `dev`                       | `prod`                             |
 | Arquivo                                | `env/dev.env`               | `env/prod.env`                     |
 | Projeto compose                        | `consulta-medicamentos-dev` | `consulta-medicamentos-prod`       |
 | Réplicas por serviço                   | 1                           | 2 (redundância)                    |
@@ -110,17 +110,17 @@ bash scripts/stop.sh prod      # para um ambiente
 IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   # usa a imagem publicada
 ```
 
-**Fluxo:** feature → PR para `develop` → merge (deploy em dev) → PR `develop` → `main` → merge → deploy em prod.
+**Fluxo:** feature → PR para `dev` → merge (deploy em dev) → PR `dev` → `prod` (ou `git push origin dev:prod`) → deploy em prod.
 
 - **Publicação no ar:** com o prod verificado, o job `publicar` do CD roda `deploy/enviar-ssm.sh` e publica na EC2
   demos (leandrohuber.freeddns.org/consultas). A credencial é temporária, por OIDC: o papel `consultas-github-deploy`
-  (stack de `deploy/github-deploy.yaml`) só pode ser assumido pelo environment `prod` deste repositório, que só aceita
-  o branch `main`. Ele só grava em `releases/` no bucket, manda comando SSM para aquela instância e lê o stack.
+  (stack de `deploy/github-deploy.yaml`) só pode ser assumido por um push na branch `prod`
+  deste repositório. Ele só grava em `releases/` no bucket, manda comando SSM para aquela instância e lê o stack.
 
-- **CI** (`.github/workflows/ci.yml`), em todo PR e push para `develop`/`main`: lint, prettier, testes, `npm audit`,
+- **CI** (`.github/workflows/ci.yml`), em todo PR para `dev`/`prod` e, no push, chamada pelo CD: lint, prettier, testes, `npm audit`,
   `compose config` dos dois ambientes, hadolint, shellcheck e terraform validate. No push, gera a imagem
   **uma única vez** e publica no GHCR como `sha-<commit>`.
-- **CD** (`.github/workflows/cd.yml`), quando a CI passa: escolhe o ambiente pela branch, sobe a LocalStack com a
+- **CD** (`.github/workflows/cd.yml`), em todo push para `dev`/`prod`: roda a CI e, se ela passar, escolhe o ambiente pela branch, sobe a LocalStack com a
   **mesma imagem** testada (sem rebuild), aplica o Terraform e roda o e2e. Se tudo passar, marca a imagem como `:dev`
   ou `:prod` (promoção). Também dá para disparar manualmente (Actions → CD → Run workflow).
 - Os ambientes rodam na LocalStack dentro do runner do GitHub, que é efêmero. O CD funciona como um deploy de
