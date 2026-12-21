@@ -146,8 +146,7 @@ Resources:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       SubnetId: !Ref SubnetId
-      SecurityGroupIds:
-        [!Ref SecurityGroup, !Ref SiganaSecurityGroup, !Ref TeacherSecurityGroup]
+      SecurityGroupIds: [!Ref SecurityGroup, !Ref SiganaSecurityGroup, !Ref TeacherSecurityGroup]
       IamInstanceProfile: !Ref Ec2InstanceProfile
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
