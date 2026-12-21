@@ -1,7 +1,8 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
   EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80),
-  atrás do CloudFront do site. (Sigana e Maya/teacher foram para Lambda em 21/12/2026.)
+  atrás do CloudFront do site, e o Murgas (systemd manuel, porta 8805, repositório murgas), atrás
+  do CloudFront dele. (Sigana e Maya/teacher foram para Lambda em 21/12/2026.)
   Fica parada sem uso: a DemosFunction do leandrohuber-site liga a máquina e mostra "Iniciando
   servidor..." e aponta o CloudFront para o DNS atual; a própria EC2 se desliga sem acesso
   (deploy/demos). Sem SSH: o deploy é pelo SSM Run Command (deploy/enviar-ssm.sh).
@@ -65,6 +66,24 @@ Resources:
         - IpProtocol: '-1'
           CidrIp: 0.0.0.0/0
 
+  # Murgas (repositório murgas, desde 21/12/2026): porta 8805 só para o CloudFront, num grupo próprio
+  # (a prefix list não cabe duas vezes no mesmo grupo)
+  MurgasSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupName: demos-murgas
+      GroupDescription: Murgas na EC2 demos - porta 8805 so para o CloudFront
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 8805
+          ToPort: 8805
+          SourcePrefixListId: !Ref CloudFrontPrefixList
+          Description: CloudFront
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+
   # Agente do SSM (o pacote chega por URL pré-assinada, sem acesso ao S3) e os avisos /demos/pronto, /demos/pronto/<app> e /demos/desligando para a DemosFunction
   Ec2Role:
     Type: AWS::IAM::Role
@@ -89,6 +108,11 @@ Resources:
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/pronto'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/pronto/*'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/desligando'
+              # Backups do banco do Murgas (de hora em hora e no desligamento): só grava, sem ler nem
+              # apagar; o bucket é versionado (stack manuel-deploy do repositório murgas)
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: arn:aws:s3:::manuel-backups-375243950020/banco/*
 
   Ec2InstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -102,7 +126,7 @@ Resources:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       SubnetId: !Ref SubnetId
-      SecurityGroupIds: [!Ref SecurityGroup]
+      SecurityGroupIds: [!Ref SecurityGroup, !Ref MurgasSecurityGroup]
       IamInstanceProfile: !Ref Ec2InstanceProfile
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
