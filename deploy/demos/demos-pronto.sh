@@ -1,6 +1,7 @@
 #!/bin/bash
 # EC2 demos (sob demanda): roda a cada boot (demos-pronto.service). Espera as demos instaladas nesta
-# máquina responderem e grava a hora em /demos/pronto no SSM. A DemosFunction (leandrohuber-site)
+# máquina responderem e grava a hora em /demos/pronto/<app> (cada app instalado aqui) e em /demos/pronto
+# (todos, compatibilidade) no SSM. A DemosFunction (leandrohuber-site)
 # só aponta o CloudFront para cá depois disso; até lá o visitante vê "Iniciando servidor...".
 # Demo que não está instalada aqui não conta. Passados 15 min, publica mesmo assim.
 set -uo pipefail
@@ -37,5 +38,10 @@ for _ in $(seq 1 180); do
   sleep 5
 done
 checa || echo "demos-pronto: nem tudo respondeu em 15 min; publicando assim mesmo"
-aws ssm put-parameter --name /demos/pronto --type String --overwrite --value "$(date +%s)" >/dev/null
+agora=$(date +%s)
+if presente consulta-medicamentos-aws-gateway; then
+  aws ssm put-parameter --name /demos/pronto/consultas --type String --overwrite --value "$agora" >/dev/null \
+    && echo "demos-pronto: /demos/pronto/consultas gravado"
+fi
+aws ssm put-parameter --name /demos/pronto --type String --overwrite --value "$agora" >/dev/null
 echo "demos-pronto: /demos/pronto gravado"

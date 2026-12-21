@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80), Brasil Sativa
-  (cannabis-medicinal, 8080), Sigana (8800) e Maya/teacher (8804), atrás dos CloudFronts do site.
+  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80), Sigana (8800)
+  e Maya/teacher (8804), atrás dos CloudFronts do site.
   Fica parada sem uso: a DemosFunction do leandrohuber-site liga a máquina e mostra "Iniciando
   servidor..." e aponta o CloudFront para o DNS atual; a própria EC2 se desliga sem acesso
   (deploy/demos). Sem SSH: o deploy é pelo SSM Run Command (deploy/enviar-ssm.sh).
@@ -65,21 +65,6 @@ Resources:
         - IpProtocol: '-1'
           CidrIp: 0.0.0.0/0
 
-  SativaSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: demos-sativa
-      GroupDescription: Brasil Sativa na EC2 demos - porta 8080 so para o CloudFront
-      VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {
-            IpProtocol: tcp,
-            FromPort: 8080,
-            ToPort: 8080,
-            SourcePrefixListId: !Ref CloudFrontPrefixList,
-            Description: CloudFront,
-          }
-
   SiganaSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -111,7 +96,7 @@ Resources:
           }
 
   # Agente do SSM (o pacote chega por URL pré-assinada, sem acesso ao S3), imagens e segredos do
-  # Sigana e do teacher, e os avisos /demos/pronto e /demos/desligando para a DemosFunction
+  # Sigana e do teacher, e os avisos /demos/pronto, /demos/pronto/<app> e /demos/desligando para a DemosFunction
   Ec2Role:
     Type: AWS::IAM::Role
     Properties:
@@ -146,6 +131,7 @@ Resources:
                 Action: ssm:PutParameter
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/pronto'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/pronto/*'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/demos/desligando'
 
   Ec2InstanceProfile:
@@ -161,7 +147,7 @@ Resources:
       InstanceType: !Ref InstanceType
       SubnetId: !Ref SubnetId
       SecurityGroupIds:
-        [!Ref SecurityGroup, !Ref SativaSecurityGroup, !Ref SiganaSecurityGroup, !Ref TeacherSecurityGroup]
+        [!Ref SecurityGroup, !Ref SiganaSecurityGroup, !Ref TeacherSecurityGroup]
       IamInstanceProfile: !Ref Ec2InstanceProfile
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
