@@ -27,7 +27,7 @@ def troca(velho, novo):
 
 troca("Stack: medicamentos (us-east-1).", "Stack: medicamentos-dev (EC2 temporária do CI, gerado por deploy/gerar-aws-dev.py).")
 troca("BucketName: !Sub 'medicamentos-deploy-${AWS::AccountId}'", "BucketName: !Sub 'medicamentos-deploy-dev-${AWS::AccountId}'")
-for grupo in ("huber-medicamentos", "demos-teacher"):
+for grupo in ("huber-medicamentos",):
     troca(f"GroupName: {grupo}\n", f"GroupName: {grupo}-dev\n")
 troca("RoleName: medicamentos-ec2-ssm\n", "RoleName: medicamentos-ec2-ssm-dev\n")
 troca("InstanceProfileName: medicamentos-ec2-ssm\n", "InstanceProfileName: medicamentos-ec2-ssm-dev\n")

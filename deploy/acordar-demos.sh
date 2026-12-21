@@ -3,7 +3,7 @@
 # "Iniciando servidor..." usa (DemosFunction do leandrohuber-site): não precisa de permissão para ligar
 # a EC2. Pronto = a rota já responde da própria demo (sem o cabeçalho x-demos) ou estado "pronto".
 # Uso: deploy/acordar-demos.sh [url-do-__acordar]   (padrão: a do Consultas)
-# Outros repositórios (teacher, sigana, cannabis-medicinal) usam uma cópia deste arquivo.
+# Outros repositórios (cannabis-medicinal) usavam uma cópia deste arquivo (teacher e sigana viraram Lambda).
 set -euo pipefail
 URL=${1:-https://www.leandrohuber.freeddns.org/consultas/__acordar}
 LIMITE_S=${LIMITE_S:-900}

@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80)
-  e Maya/teacher (8804), atrás dos CloudFronts do site. (A Sigana foi para Lambda em 21/12/2026.)
+  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80),
+  atrás do CloudFront do site. (Sigana e Maya/teacher foram para Lambda em 21/12/2026.)
   Fica parada sem uso: a DemosFunction do leandrohuber-site liga a máquina e mostra "Iniciando
   servidor..." e aponta o CloudFront para o DNS atual; a própria EC2 se desliga sem acesso
   (deploy/demos). Sem SSH: o deploy é pelo SSM Run Command (deploy/enviar-ssm.sh).
@@ -65,23 +65,7 @@ Resources:
         - IpProtocol: '-1'
           CidrIp: 0.0.0.0/0
 
-  TeacherSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: demos-teacher
-      GroupDescription: Maya (teacher) na EC2 demos - porta 8804 so para o CloudFront
-      VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {
-            IpProtocol: tcp,
-            FromPort: 8804,
-            ToPort: 8804,
-            SourcePrefixListId: !Ref CloudFrontPrefixList,
-            Description: CloudFront,
-          }
-
-  # Agente do SSM (o pacote chega por URL pré-assinada, sem acesso ao S3), imagens e segredos do
-  # Sigana e do teacher, e os avisos /demos/pronto, /demos/pronto/<app> e /demos/desligando para a DemosFunction
+  # Agente do SSM (o pacote chega por URL pré-assinada, sem acesso ao S3) e os avisos /demos/pronto, /demos/pronto/<app> e /demos/desligando para a DemosFunction
   Ec2Role:
     Type: AWS::IAM::Role
     Properties:
@@ -99,19 +83,6 @@ Resources:
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
-              - Effect: Allow
-                Action: ecr:GetAuthorizationToken
-                Resource: '*'
-              - Effect: Allow
-                Action: [ecr:BatchGetImage, ecr:GetDownloadUrlForLayer, ecr:BatchCheckLayerAvailability]
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/huber-teacher'
-                  - !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/huber-sigana'
-              - Effect: Allow
-                Action: ssm:GetParametersByPath
-                Resource:
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/huber-teacher'
-                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/huber-sigana'
               - Effect: Allow
                 Action: ssm:PutParameter
                 Resource:
@@ -131,7 +102,7 @@ Resources:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       SubnetId: !Ref SubnetId
-      SecurityGroupIds: [!Ref SecurityGroup, !Ref TeacherSecurityGroup]
+      SecurityGroupIds: [!Ref SecurityGroup]
       IamInstanceProfile: !Ref Ec2InstanceProfile
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
