@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: >
-  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80), Sigana (8800)
-  e Maya/teacher (8804), atrás dos CloudFronts do site.
+  EC2 demos (sob demanda) na AWS: Consultas (stack docker compose, env/aws.env, porta 80)
+  e Maya/teacher (8804), atrás dos CloudFronts do site. (A Sigana foi para Lambda em 21/12/2026.)
   Fica parada sem uso: a DemosFunction do leandrohuber-site liga a máquina e mostra "Iniciando
   servidor..." e aponta o CloudFront para o DNS atual; a própria EC2 se desliga sem acesso
   (deploy/demos). Sem SSH: o deploy é pelo SSM Run Command (deploy/enviar-ssm.sh).
@@ -64,21 +64,6 @@ Resources:
       SecurityGroupEgress:
         - IpProtocol: '-1'
           CidrIp: 0.0.0.0/0
-
-  SiganaSecurityGroup:
-    Type: AWS::EC2::SecurityGroup
-    Properties:
-      GroupName: demos-sigana
-      GroupDescription: Sigana na EC2 demos - porta 8800 so para o CloudFront
-      VpcId: !Ref VpcId
-      SecurityGroupIngress:
-        - {
-            IpProtocol: tcp,
-            FromPort: 8800,
-            ToPort: 8800,
-            SourcePrefixListId: !Ref CloudFrontPrefixList,
-            Description: CloudFront,
-          }
 
   TeacherSecurityGroup:
     Type: AWS::EC2::SecurityGroup
@@ -146,7 +131,7 @@ Resources:
       ImageId: !Ref ImageId
       InstanceType: !Ref InstanceType
       SubnetId: !Ref SubnetId
-      SecurityGroupIds: [!Ref SecurityGroup, !Ref SiganaSecurityGroup, !Ref TeacherSecurityGroup]
+      SecurityGroupIds: [!Ref SecurityGroup, !Ref TeacherSecurityGroup]
       IamInstanceProfile: !Ref Ec2InstanceProfile
       MetadataOptions: { HttpTokens: required }
       BlockDeviceMappings:
