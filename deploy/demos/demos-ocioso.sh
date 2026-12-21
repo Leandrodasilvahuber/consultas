@@ -1,13 +1,13 @@
 #!/bin/bash
 # EC2 demos (sob demanda): roda a cada minuto (demos-ocioso.timer). Conta as conexões novas nas portas
 # das demos (80 Consultas, 8080 Brasil Sativa, 8800 Sigana, 8804 Maya) por uma regra de contagem do
-# iptables; sem nenhuma por OCIOSO_MIN minutos, desliga a máquina (shutdown = stop na EC2).
+# iptables; sem nenhuma por OCIOSO_MIN minutos (20), desliga a máquina (shutdown = stop na EC2).
 # Não desliga nos primeiros 30 min, nem com um deploy do SSM em andamento.
 # Antes de desligar grava /demos/desligando no SSM: a DemosFunction devolve as rotas do CloudFront
 # para a página "Iniciando..." e só depois de AVISO_S segundos (tempo de propagar) a máquina para.
 # Sem isso, durante a propagação parte dos visitantes caía no IP já liberado (erro 502/504).
 set -euo pipefail
-OCIOSO_MIN=${OCIOSO_MIN:-40}
+OCIOSO_MIN=${OCIOSO_MIN:-20} # era 40 até 21/12/2026 (economia de ~US$ 1,40/mês)
 AVISO_S=${AVISO_S:-240}
 export AWS_DEFAULT_REGION=us-east-1
 PATH=/snap/bin:/usr/local/bin:$PATH

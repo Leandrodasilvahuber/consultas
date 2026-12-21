@@ -58,6 +58,8 @@ services:
       ZABBIX_API: http://zabbix-web:8080/api_jsonrpc.php
       ZABBIX_PORT: ${ZABBIX_PORT:-8081}
       COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME:-consulta-medicamentos}
+      # 0 = laboratório de caos desligado (ações dão 403); a AWS usa 0 (env/aws.env)
+      CHAOS_ENABLED: ${CHAOS_ENABLED:-1}
     volumes: ['/var/run/docker.sock:/var/run/docker.sock']
     deploy: { replicas: 1, resources: { limits: { memory: 192m } } }
 

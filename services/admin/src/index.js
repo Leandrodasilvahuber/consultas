@@ -24,6 +24,7 @@ import {
 } from '@cm/shared';
 import * as docker from './docker.js';
 import * as zabbix from './zabbix.js';
+import { chaosEnabled, guardChaos } from './chaos-guard.js';
 
 const ac = new AbortController();
 const audit = repo('cm-audit');
@@ -365,7 +366,12 @@ function requireAws() {
   if (wait > 0) throw new HttpError(503, `AWS fora do ar (experimento em andamento): aguarde ${wait}s`);
 }
 const AWS_FREE = new Set(['GET /overview', 'GET /chaos', 'GET /resources', 'GET /logs', 'GET /config']);
-const guardAws = ({ method, path }) => AWS_FREE.has(`${method} ${path}`) || requireAws();
+// CHAOS_ENABLED=0 (env/aws.env): o laboratório fica desligado e toda ação de caos é recusada
+const CHAOS_ENABLED = chaosEnabled();
+const guardAws = (req) => {
+  guardChaos(req, CHAOS_ENABLED);
+  return AWS_FREE.has(`${req.method} ${req.path}`) || requireAws();
+};
 
 // eventos gravados e ainda não publicados pelo relay (deve voltar a 0 sozinho)
 async function outboxItems() {
@@ -451,12 +457,16 @@ const routes = {
   'GET /config': () => ({
     env: process.env.APP_ENV || 'dev',
     zabbixPort: Number(process.env.ZABBIX_PORT || 8081),
+    chaosEnabled: CHAOS_ENABLED,
   }),
   'GET /zabbix/problems': () => zabbix.problems(),
   'POST /zabbix/provision': () => zabbix.provision().then(() => ({ ok: true })),
 
-  'GET /chaos': () =>
-    awsBackInS() ? { awsDown: true, awsBackInS: awsBackInS(), faults: [], journal: [] } : chaosState(),
+  'GET /chaos': async () => {
+    if (awsBackInS())
+      return { awsDown: true, awsBackInS: awsBackInS(), faults: [], journal: [], enabled: CHAOS_ENABLED };
+    return { ...(await chaosState()), enabled: CHAOS_ENABLED };
+  },
   // falhas injetadas no código (latência / taxa de erro HTTP / taxa de erro no consumidor)
   'POST /chaos/faults': async ({ body }) => {
     const target = body.target || '*';

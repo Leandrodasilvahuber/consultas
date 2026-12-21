@@ -12,6 +12,9 @@
     <h1>Laboratório de Caos</h1>
     <p class="sub">Hipótese de estado estável: <b>todo pedido pago chega a ENTREGUE</b>, sem perda de evento e sem cobrança duplicada, mesmo com falhas.
       Injete uma falha, rode uma compra e observe a recuperação.</p>
+    <div id="chaos-off" hidden style="margin:12px 0;padding:12px 16px;border-radius:10px;background:#fdecea;color:var(--err);border:1px solid var(--err)">
+      <b>Laboratório de caos desativado neste ambiente.</b> As falhas, os experimentos e as ações de infraestrutura
+      estão desligados; a sonda E2E e o reset de estoque continuam funcionando.</div>
     <div class="kpis" id="steady"></div>
 
     <div class="grid">
@@ -141,6 +144,16 @@
         plog('trace: ' + fin.traceId); $('#probe-log').insertAdjacentHTML('beforeend', `<a style="color:#9fe" href="ops.html?tab=Transações&trace=${fin.traceId}">ver transação</a>`);
       } catch (e) { plog('❌ estado estável violado: ' + e.message + ` (${((Date.now() - t0) / 1000).toFixed(1)}s)`); }
     };
+    // caos desligado no ambiente (CHAOS_ENABLED=0, como na AWS): o admin recusa as ações com 403;
+    // a tela avisa e desabilita tudo o que é caos (presets, falhas, infra, queda, veneno, rajada)
+    adminConfig().then((cfg) => {
+      if (cfg.chaosEnabled !== false) return;
+      $('#chaos-off').hidden = false;
+      document.querySelectorAll('#presets button, #faults button, #faults select, #faults input, #infra button, #infra select, #infra input, #outage, #poison, #burst')
+        .forEach((el) => { el.disabled = true; el.title = 'Laboratório de caos desativado neste ambiente'; });
+      ['#faults', '#infra'].forEach((f) => { $(f).onsubmit = (e) => e.preventDefault(); });
+      window.preset = () => toast('Laboratório de caos desativado neste ambiente', true);
+    });
     every(4000, load);
   </script>
 </body>

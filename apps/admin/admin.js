@@ -22,7 +22,20 @@ window.nav = function () {
       PAGES.map(([h, t]) => `<a href="${h}" class="${h === cur ? 'on' : ''}">${t}</a>`).join('') +
       '<a href="../" style="margin-left:auto">Landing consultas</a><a href="../loja/">Loja</a></nav>',
   );
+  // caos desligado no ambiente (CHAOS_ENABLED=0, como na AWS): menu e card do início mostram "(desativado)"
+  window.adminConfig().then((cfg) => {
+    if (cfg.chaosEnabled !== false) return;
+    const mark = () =>
+      document.querySelectorAll('nav a[href="caos.html"], a.card[href="caos.html"] h2').forEach((el) => {
+        el.insertAdjacentHTML('beforeend', ' <small class="muted">(desativado)</small>');
+      });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mark);
+    else mark();
+  });
 };
+// /admin/config lido uma vez por página (nav, card do início e tela do caos usam o mesmo)
+let configOnce;
+window.adminConfig = () => (configOnce ||= window.api('/admin/config').catch(() => ({})));
 window.api = async function (path, body, key) {
   const opts = body
     ? {

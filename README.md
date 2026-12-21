@@ -199,7 +199,12 @@ Hipótese de estado estável: _toda compra paga chega a ENTREGUE, sem perda de e
 - **Resetar estoque (base de teste):** volta cada produto fake do catálogo para 20 unidades, com cada acerto
   registrado como movimentação (`POST /api/estoque/stock/reset`).
 
-**Público de propósito, sem login, mas sem estourar o orçamento nem derrubar a demo de vez:**
+**Na AWS (`env/aws.env`) o laboratório fica desligado desde 21/12/2026 (`CHAOS_ENABLED=0`):** o admin responde 403
+a toda ação de caos (`POST /api/admin/chaos*`), a tela mostra a faixa "Laboratório de caos desativado neste
+ambiente" e o menu marca "(desativado)". A sonda E2E e o reset de estoque continuam. Nos ambientes locais (dev e
+prod) ele segue ligado (o padrão é `CHAOS_ENABLED=1`).
+
+**Nos ambientes locais: público de propósito, sem login, mas sem estourar o orçamento nem derrubar a demo de vez:**
 
 - Todo caos se desfaz sozinho: container volta em até 2 min, AWS fora no máximo 60s, falha injetada expira em até
   10 min (`CHAOS_FAULT_TTL_S`). Um vigia no admin religa o que o laboratório derrubou e passou do prazo, mesmo que o

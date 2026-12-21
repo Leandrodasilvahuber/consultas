@@ -63,7 +63,7 @@
       refresh();
     }
     window.show = show;
-    api('/admin/config').then((c) => ($('#zbx-link').href = `http://${location.hostname}:${c.zabbixPort}`)).catch(() => {});
+    adminConfig().then((c) => c.zabbixPort && ($('#zbx-link').href = `http://${location.hostname}:${c.zabbixPort}`));
     'cadastro agendamento consulta receita venda pedido pagamento estoque entrega nf-worker admin gateway localstack strapi'.split(' ')
       .forEach((s) => $('[name=service]').insertAdjacentHTML('beforeend', `<option>${s}</option>`));
 
