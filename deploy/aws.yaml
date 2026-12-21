@@ -126,6 +126,13 @@ Resources:
               - Effect: Allow
                 Action: s3:GetObject
                 Resource: arn:aws:s3:::leandrohuber-site-assetsbucket-gms3soyentye/vitrine-murgas/manifesto.json
+              # sem ListBucket o S3 responde 403 (e não 404) para o manifesto que ainda não existe; só esse prefixo
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: arn:aws:s3:::leandrohuber-site-assetsbucket-gms3soyentye
+                Condition:
+                  StringEquals:
+                    s3:prefix: vitrine-murgas/manifesto.json
               - Effect: Allow
                 Action: cloudfront:CreateInvalidation
                 Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/E2OWQVE6IS6I60'
