@@ -113,6 +113,22 @@ Resources:
               - Effect: Allow
                 Action: s3:PutObject
                 Resource: arn:aws:s3:::manuel-backups-375243950020/banco/*
+              # Vitrine estática do Murgas (modulos/vitrine-estatica.js do repositório murgas): a foto pública vai para
+              # murgas/* do bucket de assets do site (stack leandrohuber-site), com o manifesto ao lado, fora do que o
+              # CloudFront lê; e a invalidação só no CloudFront do Murgas
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource:
+                  - arn:aws:s3:::leandrohuber-site-assetsbucket-gms3soyentye/murgas/*
+                  - arn:aws:s3:::leandrohuber-site-assetsbucket-gms3soyentye/vitrine-murgas/manifesto.json
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: arn:aws:s3:::leandrohuber-site-assetsbucket-gms3soyentye/vitrine-murgas/manifesto.json
+              - Effect: Allow
+                Action: cloudfront:CreateInvalidation
+                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/E2OWQVE6IS6I60'
 
   Ec2InstanceProfile:
     Type: AWS::IAM::InstanceProfile
