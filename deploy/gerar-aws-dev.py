@@ -5,7 +5,7 @@ O aws.yaml da prod fica intocado (mudar a Instance dele pode reiniciar ou recria
 testa o mesmo conteúdo com poucas trocas, cada uma conferida (se o aws.yaml mudar de forma, isto falha):
   - nomes fixos com -dev (bucket, security groups, role e instance profile);
   - tag Name=demos-dev: fora da DemosFunction, do demos-ocioso da prod, do reaper e do kill switch;
-  - sem a política inline "demos" (ECR e segredos do Sigana/teacher, /demos/pronto e /demos/desligando);
+  - sem a política inline "demos" (ECR e segredos do teacher (e da Sigana antiga), /demos/pronto e /demos/desligando);
   - autodestruição em 60 min (InstanceInitiatedShutdownBehavior=terminate + shutdown -h +60).
 Uso: deploy/gerar-aws-dev.py [saída]   (padrão: stdout)
 """
@@ -27,7 +27,7 @@ def troca(velho, novo):
 
 troca("Stack: medicamentos (us-east-1).", "Stack: medicamentos-dev (EC2 temporária do CI, gerado por deploy/gerar-aws-dev.py).")
 troca("BucketName: !Sub 'medicamentos-deploy-${AWS::AccountId}'", "BucketName: !Sub 'medicamentos-deploy-dev-${AWS::AccountId}'")
-for grupo in ("huber-medicamentos", "demos-sigana", "demos-teacher"):
+for grupo in ("huber-medicamentos", "demos-teacher"):
     troca(f"GroupName: {grupo}\n", f"GroupName: {grupo}-dev\n")
 troca("RoleName: medicamentos-ec2-ssm\n", "RoleName: medicamentos-ec2-ssm-dev\n")
 troca("InstanceProfileName: medicamentos-ec2-ssm\n", "InstanceProfileName: medicamentos-ec2-ssm-dev\n")
