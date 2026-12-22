@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:22-alpine
 RUN apk add --no-cache vips-dev build-base python3
 WORKDIR /opt/app
 COPY package.json ./
