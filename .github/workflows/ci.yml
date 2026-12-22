@@ -58,7 +58,7 @@ jobs:
       # build único: a mesma imagem (sha-<commit>) é promovida de dev para prod pelo CD
       - uses: docker/build-push-action@v6
         env:
-          DOCKER_BUILD_RECORD_UPLOAD: "false" # sem artefato: o registro do build ocuparia a cota do plano Free
+          DOCKER_BUILD_RECORD_UPLOAD: 'false' # sem artefato: o registro do build ocuparia a cota do plano Free
         with:
           context: .
           push: true
