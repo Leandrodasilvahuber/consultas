@@ -1,15 +1,11 @@
 name: CD
-# push na dev -> CI + ambiente dev (+ EC2 temporária se a infra da máquina mudar) · push na prod -> CI + ambiente prod, verificado e publicado na EC2 demos
+# push na dev -> CI + ambiente dev (+ EC2 temporária se a infra da máquina mudar) · push na prod -> CI + ambiente prod, só verificado
+# Para publicar na EC2 demos: Actions > CD > Run workflow, na branch prod. O ambiente vem sempre da branch
 on:
   push:
     branches: [dev, prod]
   workflow_dispatch:
     inputs:
-      environment:
-        description: Ambiente
-        type: choice
-        options: [dev, prod]
-        default: dev
       ec2_efemera:
         description: Subir a EC2 temporária (só na dev)
         type: boolean
@@ -31,11 +27,8 @@ jobs:
       sha: ${{ steps.p.outputs.sha }}
     steps:
       - id: p
-        env:
-          INPUT_ENV: ${{ inputs.environment }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then e=$INPUT_ENV
-          else [ "$GITHUB_REF_NAME" = "prod" ] && e=prod || e=dev; fi
+          [ "$GITHUB_REF_NAME" = "prod" ] && e=prod || e=dev
           echo "env=$e" >> "$GITHUB_OUTPUT"; echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
   deploy:
@@ -74,11 +67,11 @@ jobs:
       - if: failure()
         run: docker compose --env-file env/${{ needs.plan.outputs.env }}.env logs --tail=200
 
-  # prod verificado: publica na EC2 demos (o site no ar). Credencial temporária por OIDC: o papel só aceita
-  # o token de push na branch prod (sem environment aqui, senão o sub do token muda e a AWS recusa).
+  # Run workflow na prod, depois de verificado: publica na EC2 demos (o site no ar). Credencial temporária por OIDC: o papel só aceita
+  # o token da branch prod (sem environment aqui, senão o sub do token muda e a AWS recusa).
   publicar:
     needs: [plan, deploy]
-    if: needs.plan.outputs.env == 'prod'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod'
     name: Publica na EC2 demos
     runs-on: ubuntu-latest
     # nunca cancela no meio: um deploy pela metade deixaria a EC2 com uma versão misturada

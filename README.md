@@ -110,11 +110,11 @@ bash scripts/stop.sh prod      # para um ambiente
 IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   # usa a imagem publicada
 ```
 
-**Fluxo:** feature → PR para `dev` → merge (deploy em dev) → PR `dev` → `prod` (ou `git push origin dev:prod`) → deploy em prod.
+**Fluxo:** feature → PR para `dev` → merge (deploy em dev) → PR `dev` → `prod` (ou `git push origin dev:prod`) → verificação em prod → **Actions → CD → Run workflow** na branch `prod` → no ar.
 
-- **Publicação no ar:** com o prod verificado, o job `publicar` do CD roda `deploy/enviar-ssm.sh` e publica na EC2
+- **Publicação no ar:** só pelo Run workflow na branch `prod`. Com o prod verificado, o job `publicar` do CD roda `deploy/enviar-ssm.sh` e publica na EC2
   demos (leandrohuber.freeddns.org/consultas). A credencial é temporária, por OIDC: o papel `consultas-github-deploy`
-  (stack de `deploy/github-deploy.yaml`) só pode ser assumido por um push na branch `prod`
+  (stack de `deploy/github-deploy.yaml`) só pode ser assumido pela branch `prod`
   deste repositório. Ele só grava em `releases/` no bucket, manda comando SSM para aquela instância e lê o stack.
 
 - **CI** (`.github/workflows/ci.yml`), em todo PR para `dev`/`prod` e, no push, chamada pelo CD: lint, prettier, testes, `npm audit`,
@@ -122,7 +122,7 @@ IMAGE=ghcr.io/leandrodasilvahuber/consultas:prod bash scripts/deploy.sh prod   #
   **uma única vez** e publica no GHCR como `sha-<commit>`.
 - **CD** (`.github/workflows/cd.yml`), em todo push para `dev`/`prod`: roda a CI e, se ela passar, escolhe o ambiente pela branch, sobe a LocalStack com a
   **mesma imagem** testada (sem rebuild), aplica o Terraform e roda o e2e. Se tudo passar, marca a imagem como `:dev`
-  ou `:prod` (promoção). Também dá para disparar manualmente (Actions → CD → Run workflow).
+  ou `:prod` (promoção). O push na `prod` para aqui; o Run workflow nela também publica.
 - Os ambientes rodam na LocalStack dentro do runner do GitHub, que é efêmero. O CD funciona como um deploy de
   verificação: a stack sobe, é testada e o runner é descartado. Para rodar de forma contínua, use o
   `scripts/deploy.sh` com a tag `:dev` ou `:prod` na sua máquina.
