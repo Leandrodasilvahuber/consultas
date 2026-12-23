@@ -47,6 +47,24 @@ Resources:
             Status: Enabled
             ExpirationInDays: 7
 
+  # Recusa qualquer acesso sem HTTPS
+  DeployBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DeployBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource:
+              - !GetAtt DeployBucket.Arn
+              - !Sub '${DeployBucket.Arn}/*'
+            Condition:
+              Bool: { aws:SecureTransport: 'false' }
+
   # Só a porta 80 e só para o CloudFront: o admin da demo controla o Docker da instância.
   # Cada porta das demos tem o próprio security group: a prefix list do CloudFront conta como ~55
   # regras e não cabe duas vezes no mesmo grupo (limite de 60)
