@@ -6,6 +6,7 @@ testa o mesmo conteúdo com poucas trocas, cada uma conferida (se o aws.yaml mud
   - nomes fixos com -dev (bucket, security groups, role e instance profile);
   - tag Name=demos-dev: fora da DemosFunction, do demos-ocioso da prod, do reaper e do kill switch;
   - sem a política inline "demos" (/demos/pronto, /demos/desligando e o PutObject dos backups do Murgas);
+  - sem as VPC Origins (nenhum CloudFront aponta para a EC2 temporária);
   - autodestruição em 60 min (InstanceInitiatedShutdownBehavior=terminate + shutdown -h +60).
 Uso: deploy/gerar-aws-dev.py [saída]   (padrão: stdout)
 """
@@ -42,6 +43,12 @@ m = re.search(r"      Policies:\n        - PolicyName: demos\n.*?(?=\n  Ec2Insta
 if not m:
     sys.exit("gerar-aws-dev: não achei a política inline 'demos' do Ec2Role")
 s = s[: m.start()].rstrip("\n") + "\n" + s[m.end():]
+
+# VPC Origins: do comentário delas até antes do Outputs
+m = re.search(r"  # Conexões privadas do CloudFront com esta EC2.*?(?=Outputs:\n)", s, re.S)
+if not m:
+    sys.exit("gerar-aws-dev: não achei as VPC Origins")
+s = s[: m.start()] + s[m.end():]
 
 if len(sys.argv) > 1:
     pathlib.Path(sys.argv[1]).write_text(s, encoding="utf-8")

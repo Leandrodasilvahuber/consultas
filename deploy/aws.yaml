@@ -4,7 +4,7 @@ Description: >
   atrás do CloudFront do site, e o Murgas (systemd manuel, porta 8805, repositório murgas), atrás
   do CloudFront dele. (Sigana e Maya/teacher foram para Lambda em 21/12/2026.)
   Fica parada sem uso: a DemosFunction do leandrohuber-site liga a máquina e mostra "Iniciando
-  servidor..." e aponta o CloudFront para o DNS atual; a própria EC2 se desliga sem acesso
+  servidor..." e aponta o CloudFront para ela; a própria EC2 se desliga sem acesso
   (deploy/demos). Sem SSH: o deploy é pelo SSM Run Command (deploy/enviar-ssm.sh).
   Stack: medicamentos (us-east-1).
 
@@ -23,10 +23,11 @@ Parameters:
   SubnetId:
     Type: AWS::EC2::Subnet::Id
     Default: subnet-0025bb1daab07c131
-  # Lista gerenciada da AWS com os IPs do CloudFront que falam com as origens
-  CloudFrontPrefixList:
-    Type: String
-    Default: pl-3b927c52
+  # Grupo que a AWS cria nesta VPC para as VPC Origins (CloudFront-VPCOrigins-Service-SG): só os CloudFronts
+  # desta conta. A lista de IPs do CloudFront (pl-3b927c52) aceitaria a distribuição de qualquer cliente da AWS
+  CloudFrontVpcOriginsSg:
+    Type: AWS::EC2::SecurityGroup::Id
+    Default: sg-0ba727c8508be1efb
 
 Resources:
   DeployBucket:
@@ -66,8 +67,7 @@ Resources:
               Bool: { aws:SecureTransport: 'false' }
 
   # Só a porta 80 e só para o CloudFront: o admin da demo controla o Docker da instância.
-  # Cada porta das demos tem o próprio security group: a prefix list do CloudFront conta como ~55
-  # regras e não cabe duas vezes no mesmo grupo (limite de 60)
+  # Cada porta das demos tem o próprio security group
   SecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -78,14 +78,13 @@ Resources:
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
-          SourcePrefixListId: !Ref CloudFrontPrefixList
+          SourceSecurityGroupId: !Ref CloudFrontVpcOriginsSg
           Description: CloudFront
       SecurityGroupEgress:
         - IpProtocol: '-1'
           CidrIp: 0.0.0.0/0
 
   # Murgas (repositório murgas, desde 21/12/2026): porta 8805 só para o CloudFront, num grupo próprio
-  # (a prefix list não cabe duas vezes no mesmo grupo)
   MurgasSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
@@ -96,7 +95,7 @@ Resources:
         - IpProtocol: tcp
           FromPort: 8805
           ToPort: 8805
-          SourcePrefixListId: !Ref CloudFrontPrefixList
+          SourceSecurityGroupId: !Ref CloudFrontVpcOriginsSg
           Description: CloudFront
       SecurityGroupEgress:
         - IpProtocol: '-1'
@@ -188,6 +187,34 @@ Resources:
           DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io docker-compose-v2 docker-buildx rsync curl
           systemctl enable --now docker
           mkdir -p /opt/medicamentos
+
+  # Conexões privadas do CloudFront com esta EC2 (VPC Origins), uma por porta: o CloudFront entra pela
+  # sub-rede, sem usar o IP público. Os IDs estão no template do leandrohuber-site
+  ConsultasVpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: demos-consultas
+        Arn: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}'
+        HTTPPort: 80
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+        OriginSSLProtocols: [TLSv1.2]
+
+  MurgasVpcOrigin:
+    Type: AWS::CloudFront::VpcOrigin
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      VpcOriginEndpointConfig:
+        Name: demos-murgas
+        Arn: !Sub 'arn:${AWS::Partition}:ec2:${AWS::Region}:${AWS::AccountId}:instance/${Instance}'
+        HTTPPort: 8805
+        HTTPSPort: 443
+        OriginProtocolPolicy: http-only
+        OriginSSLProtocols: [TLSv1.2]
 
 Outputs:
   InstanceId:
